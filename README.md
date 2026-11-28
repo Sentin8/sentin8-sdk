@@ -124,6 +124,23 @@ kind.
 - `shell` (`sentin8-shell`): the canonical boot sequence (10 steps) every
   service runs - TLS acceptor, auth client, Shield boot, outbox relay,
   audit push loop.
+- `otel_tracing` (`core/middleware`): OTLP span export. `init_otel_tracing`
+  installs the exporter and tracer provider; `build_subscriber` adds the
+  `tracing-opentelemetry` bridge so ordinary `#[instrument]` spans reach the
+  collector. Whether a build CONTAINS the exporter is the compile-time `otel`
+  feature (enabled by default through the `sentin8` facade, so every service
+  ships observable); whether a given fleet EXPORTS is decided at runtime by
+  `SENTIN8_OTEL_ENDPOINT`, so a development fleet pays nothing.
+  `export_active()` reports which of the two is true - "compiled in" and
+  "exporting" are different facts, and conflating them is how an
+  observability plane can look healthy while emitting nothing.
+- `AuthContext::holding_subject()` (`identity/auth-client`): the subject a
+  HOLDER-SCOPED record belongs to. On an RFC 8693 delegated token `sub` is the
+  delegator's client id, so records owned by "the caller" key on `act.sub`
+  instead - keying on `sub` would file a delegated call's data under the
+  delegating service, visible to the wrong principal. `effective_subject()`
+  remains the audit stamp and correctly reports the delegator; the two answer
+  different questions and are not interchangeable.
 - `membus` (`sentin8-membus`): embedded Valkey client for MemBus
   Pub/Sub (ephemeral, newest-wins - telemetry class) and Streams
   (durable, consumer groups). No HTTP, no auth - tenant isolation by key
