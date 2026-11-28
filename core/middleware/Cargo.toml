@@ -39,6 +39,14 @@ tracing-futures = "0.2"
 http = "1"
 parking_lot = "0.12"
 
+[features]
+default = []
+# OTLP span export (`otel_tracing::init_otel_tracing`). Off by default so a
+# binary that never exports pays neither the dependency nor the exporter cost;
+# enabling it is a deployment decision, and `SENTIN8_OTEL_ENDPOINT` decides at
+# runtime whether an enabled build actually exports.
+otel = []
+
 [dev-dependencies]
 tokio.workspace = true
 tower.workspace = true

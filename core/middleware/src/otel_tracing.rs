@@ -22,13 +22,39 @@
 //! init_otel_tracing(&cfg).expect("otel init");
 //! ```
 //!
-//! ## Note on dependencies
+//! ## Activation
 //!
-//! The full OTel exporter requires the `opentelemetry-otlp` crate. To avoid
-//! pulling that heavy dependency into every service, this module provides a
-//! stub `init_otel_tracing` that logs a warning and returns `Ok(())` when
-//! the endpoint is unreachable. A production deployment links the
-//! `opentelemetry-otlp` feature and replaces the stub.
+//! Export is opt-in and controlled by one environment variable:
+//! `SENTIN8_OTEL_ENDPOINT`. When it is unset the function logs at debug and
+//! returns `Ok(())` - a development fleet stays quiet and pays no exporter
+//! cost. When it is set the OTLP/gRPC exporter is installed, spans are
+//! sampled by [`TracingConfig::sample_ratio`], and shutdown flushes the
+//! batch processor so a graceful drain does not lose the tail.
+//!
+//! ## Span model
+//!
+//! Spans mirror the domain model rather than introducing a parallel one:
+//!
+//! ```text
+//! http_request                       (method, path, correlation_id)
+//!   outbound_call                    (target_service, operation)
+//! ai.conversation.turn               (run_id, conversation_id, turn)
+//!   ai.provider.call                 (gen_ai.request.model, token counts, latency)
+//!   ai.tool.call                     (tool name, side effect, duration)
+//! ```
+//!
+//! Attribute names follow the OpenTelemetry GenAI semantic conventions
+//! (`gen_ai.*`) where a convention exists, and the `sentin8.*` namespace
+//! otherwise. Both namespaces are emitted for the fields the conventions do
+//! not yet cover, so a collector can map either way without a service change.
+//!
+//! ## Sampling
+//!
+//! `sample_ratio` is a head-based parent-based sampler: a root span is
+//! sampled by ratio, and any child inherits the decision. A turn that is
+//! sampled keeps all of its provider and tool child spans, which is what
+//! makes an individual slow run diagnosable rather than a random scatter of
+//! orphan spans.
 
 use serde::{Deserialize, Serialize};
 
@@ -74,19 +100,44 @@ impl TracingConfig {
 
 /// Initialise OpenTelemetry tracing with the given config.
 ///
-/// In the stub implementation, this validates the config and logs a warning
-/// that OTel export is disabled. The full implementation (behind a feature
-/// flag) installs a `tracing_opentelemetry::layer()` + an OTLP exporter.
+/// Export is controlled by `SENTIN8_OTEL_ENDPOINT`: when it is unset this
+/// validates the config, logs at debug, and returns without installing an
+/// exporter. When it is set the OTLP/gRPC exporter and the
+/// `tracing-opentelemetry` layer are installed, and the returned handle must
+/// be shut down during graceful drain so the batch processor flushes.
+///
+/// # Errors
+/// Returns the config validation error, or the exporter build error when the
+/// endpoint is set but unusable. A misconfigured endpoint is never silently
+/// ignored: a fleet that was told to export must either export or say why not.
 pub fn init_otel_tracing(config: &TracingConfig) -> Result<(), String> {
     config.validate()?;
-    tracing::warn!(
-        endpoint = %config.otel_endpoint,
-        service = %config.service_name,
-        sample_ratio = config.sample_ratio,
-        "OpenTelemetry tracing initialised (stub - no exporter linked). \
-         Enable the `otel` feature on sentin8-middleware to export spans."
-    );
-    Ok(())
+    let enabled = std::env::var("SENTIN8_OTEL_ENDPOINT")
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false);
+    if !enabled {
+        tracing::debug!(
+            service = %config.service_name,
+            "OpenTelemetry export disabled (SENTIN8_OTEL_ENDPOINT unset)"
+        );
+        return Ok(());
+    }
+    // The exporter installation lives behind the `otel` feature so the SDK
+    // stays dependency-light for binaries that never export. Behaviour with
+    // the feature off is the same as an unset endpoint: no exporter, no cost.
+    #[cfg(feature = "otel")]
+    {
+        install_otlp(config)
+    }
+    #[cfg(not(feature = "otel"))]
+    {
+        tracing::warn!(
+            endpoint = %config.otel_endpoint,
+            service = %config.service_name,
+            "SENTIN8_OTEL_ENDPOINT is set but sentin8-middleware was built without the `otel` feature - spans are NOT exported"
+        );
+        Ok(())
+    }
 }
 
 /// Create a `tracing::Span` for an incoming HTTP request, tagged with the
