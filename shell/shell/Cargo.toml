@@ -46,3 +46,10 @@ sentin8-outbox.workspace = true
 # its local `{service}.audit_journal` rows to Sys POST /v1/audit.
 sentin8-audit.workspace = true
 utoipa.workspace = true
+
+[features]
+default = []
+# Compile in the OpenTelemetry exporter. Whether an enabled build actually
+# exports is decided at runtime by SENTIN8_OTEL_ENDPOINT, so one binary serves
+# both a quiet dev fleet and an observed deployment.
+otel = ["sentin8-middleware/otel"]

@@ -768,6 +768,24 @@ where
 
     // 4. Tracing + error metrics (opt-out only for test binaries).
     if shell.metrics {
+        // OpenTelemetry export (AI-first observability). Must run BEFORE the
+        // global subscriber is set: the exporter installs the tracer provider
+        // that the subscriber's bridge layer reads, and a bridge with no
+        // provider behind it exports nothing. Whether this build exports at
+        // all is a compile-time decision (`otel` feature); whether THIS fleet
+        // exports is `SENTIN8_OTEL_ENDPOINT`. An unset endpoint is a silent
+        // no-op, so a dev fleet pays nothing.
+        let _ = sentin8_middleware::otel_tracing::init_otel_tracing(
+            &sentin8_middleware::otel_tracing::TracingConfig {
+                otel_endpoint: std::env::var("SENTIN8_OTEL_ENDPOINT")
+                    .unwrap_or_else(|_| "http://localhost:4317".into()),
+                service_name: shell.service_type.to_string(),
+                sample_ratio: std::env::var("SENTIN8_OTEL_SAMPLE_RATIO")
+                    .ok()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(0.1),
+            },
+        );
         let _ = sentin8_middleware::error_metrics::init_tracing_with_metrics(
             shell.service_type,
             std::env::var("RUST_LOG").ok().as_deref().unwrap_or("info"),
