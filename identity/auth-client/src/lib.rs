@@ -1383,6 +1383,39 @@ impl AuthContext {
         self.claims.vertical.clone()
     }
 
+    /// The SUBJECT a holder-scoped record belongs to.
+    ///
+    /// Distinct from [`Self::effective_subject`], which is an audit stamp. On
+    /// a delegated (RFC 8693) token `sub` is the DELEGATOR's client_id, so a
+    /// record owned by "the caller" must key on `act.sub` (the user) instead.
+    /// Keying a holder-scoped row on `sub` would file a delegated call's data
+    /// under the delegating service, where the real user cannot retrieve it
+    /// and the service appears as an owner of tenant data.
+    ///
+    /// Falls back to `sub` when there is no `act` claim, which is every
+    /// non-delegated token.
+    ///
+    /// # Examples
+    /// ```ignore
+    /// // User token: sub is the user.
+    /// assert_eq!(ctx.holding_subject(), user_id);
+    /// // Delegated token: sub is the service, act.sub is the user.
+    /// assert_eq!(ctx.holding_subject(), user_id);
+    /// ```
+    pub fn holding_subject(&self) -> String {
+        if let Some(w) = &self.workload {
+            return format!("m2m-{}", w.workload);
+        }
+        self.claims
+            .act
+            .as_ref()
+            .and_then(|a| a.get("sub"))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&self.claims.sub)
+            .to_string()
+    }
+
     /// The caller's subject for audit stamps - the workload CN on the
     /// certificate path, the JWT `sub` on the bearer path.
     pub fn effective_subject(&self) -> String {
@@ -1771,6 +1804,64 @@ mod tests {
         ONCE.call_once(|| {
             let _ = sentin8_tls::crypto::sentin8_pq_provider().install_default();
         });
+    }
+
+    fn claims(sub: &str, act: Option<serde_json::Value>) -> VerifiedClaims {
+        VerifiedClaims {
+            sub: sub.into(),
+            iss: "https://auth.test".into(),
+            aud: String::new(),
+            jti: "j".into(),
+            iat: 0,
+            exp: i64::MAX,
+            token_tp: "access".into(),
+            scope: String::new(),
+            env_id: None,
+            email: None,
+            act,
+            vertical: None,
+            service_type: None,
+        }
+    }
+
+    fn ctx(sub: &str, act: Option<serde_json::Value>) -> AuthContext {
+        AuthContext {
+            claims: claims(sub, act),
+            workload: None,
+        }
+    }
+
+    #[test]
+    fn holding_subject_is_the_user_on_a_plain_user_token() {
+        let c = ctx("user-123", None);
+        assert_eq!(c.holding_subject(), "user-123");
+    }
+
+    #[test]
+    fn holding_subject_is_act_sub_on_a_delegated_token() {
+        // The defect this guards: `sub` is the DELEGATOR's client_id, so a
+        // holder-scoped row keyed on it lands under the service - visible to
+        // the wrong principal and unreachable by the real user.
+        let c = ctx(
+            "0f0f0f0f-delegator-client",
+            Some(serde_json::json!({ "sub": "user-123" })),
+        );
+        assert_eq!(c.holding_subject(), "user-123");
+        // And the audit stamp still reports the delegator, which is correct
+        // for an audit trail - the two accessors answer different questions.
+        assert_eq!(c.effective_subject(), "0f0f0f0f-delegator-client");
+    }
+
+    #[test]
+    fn holding_subject_falls_back_when_act_has_no_sub() {
+        let c = ctx("user-123", Some(serde_json::json!({ "email": "x@y" })));
+        assert_eq!(c.holding_subject(), "user-123");
+    }
+
+    #[test]
+    fn holding_subject_ignores_an_empty_act_sub() {
+        let c = ctx("user-123", Some(serde_json::json!({ "sub": "" })));
+        assert_eq!(c.holding_subject(), "user-123");
     }
 
     #[test]
