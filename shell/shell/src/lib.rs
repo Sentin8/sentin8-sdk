@@ -790,6 +790,24 @@ where
             shell.service_type,
             std::env::var("RUST_LOG").ok().as_deref().unwrap_or("info"),
         );
+        // Report the export outcome now that a subscriber exists. Ordering is
+        // forced: the provider must be installed before the subscriber (its
+        // bridge layer reads the provider), so the initialiser's own log has
+        // nowhere to go. Without this line a quiet fleet and an inert one are
+        // indistinguishable in the logs - exactly how this plane previously
+        // looked healthy while exporting nothing.
+        if sentin8_middleware::otel_tracing::export_active() {
+            tracing::info!(
+                service = shell.service_type,
+                endpoint = %std::env::var("SENTIN8_OTEL_ENDPOINT").unwrap_or_default(),
+                "OpenTelemetry export active"
+            );
+        } else {
+            tracing::debug!(
+                service = shell.service_type,
+                "OpenTelemetry export inactive (no endpoint, or built without the otel feature)"
+            );
+        }
         sentin8_middleware::error_metrics::spawn_publisher(
             // (group DESIGN.md §3.1): override → else the
             // plane-derived URL (the metrics publisher tolerates the

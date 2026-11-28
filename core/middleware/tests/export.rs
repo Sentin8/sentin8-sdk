@@ -118,3 +118,92 @@ fn scan_for(dir: &std::path::Path, marker: &str) -> Option<String> {
     }
     None
 }
+
+#[test]
+fn a_real_http_request_produces_an_exported_span() {
+    // The stronger assertion: instead of opening a span by hand, drive the
+    // actual platform request middleware (`logging::request_logging`) through
+    // a real router. Every production request goes through that middleware, so
+    // this is the span an operator would actually see in a trace.
+    let Some(dir) = verify_dir() else {
+        eprintln!("skipping request-span export test - SENTIN8_OTEL_VERIFY_DIR unset");
+        return;
+    };
+
+    // Filled from the response header below - the id the middleware actually
+    // used, not one we hoped it would accept.
+    let mut correlation = String::new();
+
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    rt.block_on(async {
+        std::env::set_var("SENTIN8_OTEL_ENDPOINT", "http://127.0.0.1:4317");
+        let cfg = sentin8_middleware::otel_tracing::TracingConfig {
+            otel_endpoint: "http://127.0.0.1:4317".into(),
+            service_name: "otel-e2e-req-test".into(),
+            sample_ratio: 1.0,
+        };
+        if let Err(e) = sentin8_middleware::otel_tracing::init_otel_tracing(&cfg) {
+            eprintln!("skipping - no collector listening on 4317: {e}");
+            return;
+        }
+
+        let subscriber =
+            sentin8_middleware::error_metrics::build_subscriber("otel-e2e-req-test", "info");
+        // `with_default`, not `set_global_default`: another test in this binary
+        // may already own the global slot, and these tests run concurrently.
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        {
+            use tower::ServiceExt as _;
+
+            let router = axum::Router::new().route(
+                "/ping",
+                axum::routing::get(|| async { axum::http::StatusCode::OK }),
+            );
+            let svc = router.layer(axum::middleware::from_fn(
+                sentin8_middleware::request_logging,
+            ));
+
+            let req = axum::http::Request::builder()
+                .uri("/ping")
+                .body(axum::body::Body::empty())
+                .expect("request");
+
+            let resp = svc.oneshot(req).await.expect("router call");
+            assert_eq!(resp.status(), axum::http::StatusCode::OK);
+
+            // Read the correlation id the middleware actually used from the
+            // echoed response header, rather than assuming a request header
+            // wins. That id is recorded on the `request` span, so it names
+            // exactly this request's span.
+            correlation = resp
+                .headers()
+                .get(sentin8_middleware::logging::CORRELATION_ID_HEADER.as_str())
+                .and_then(|v| v.to_str().ok())
+                .expect("request_logging must echo the correlation id")
+                .to_string();
+        }
+
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            if let Some(body) = scan_for(&dir, &correlation) {
+                assert!(
+                    body.contains("request"),
+                    "the request span must be exported, not just its attributes"
+                );
+                std::env::remove_var("SENTIN8_OTEL_ENDPOINT");
+                return;
+            }
+            if Instant::now() > deadline {
+                panic!(
+                    "the request span for {correlation} never reached the collector - \
+                     a served request produced no trace"
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    });
+}

@@ -182,6 +182,10 @@ fn install_otlp(config: &TracingConfig, endpoint: &str) -> Result<(), String> {
     PROVIDER.with(|cell| {
         let _ = cell.set(std::sync::Arc::new(provider));
     });
+    // Logged here for the case where a subscriber already exists; a caller
+    // that initialises export BEFORE installing its subscriber (the shell)
+    // must log the outcome itself via [`export_active`], because this event
+    // has nowhere to go yet.
     tracing::info!(
         endpoint = %endpoint,
         service = %config.service_name,
@@ -225,6 +229,25 @@ pub fn tracer() -> Option<opentelemetry_sdk::trace::SdkTracer> {
 #[cfg(not(feature = "otel"))]
 pub fn tracer() -> Option<()> {
     None
+}
+
+/// Whether this process is actually exporting spans.
+///
+/// A build can contain the exporter and still export nothing (no endpoint), so
+/// "compiled in" and "exporting" are different facts. A caller that installs
+/// export before its logging subscriber - as the shell does, because the
+/// provider must exist before the bridge layer reads it - reports the outcome
+/// with this after the subscriber is up. Without it, a successfully-exporting
+/// fleet and an inert one look identical in the logs.
+pub fn export_active() -> bool {
+    #[cfg(feature = "otel")]
+    {
+        PROVIDER.with(|c| c.get().is_some())
+    }
+    #[cfg(not(feature = "otel"))]
+    {
+        false
+    }
 }
 
 /// The service's tracer name, shared by explicit spans and the bridge.
