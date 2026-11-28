@@ -42,6 +42,10 @@ parking_lot = "0.12"
 opentelemetry = { version = "0.32", optional = true }
 opentelemetry_sdk = { version = "0.32", optional = true, features = ["rt-tokio"] }
 opentelemetry-otlp = { version = "0.32", optional = true, features = ["grpc-tonic", "trace"] }
+# The bridge from `tracing` spans to OpenTelemetry spans. Without it OTel only
+# sees spans created through its own API, so every `#[instrument]` in the
+# platform would be invisible to a collector even with export enabled.
+tracing-opentelemetry = { version = "0.33", optional = true, default-features = false, features = ["tracing-log"] }
 
 [features]
 default = []
@@ -49,7 +53,12 @@ default = []
 # binary that never exports pays neither the dependency nor the exporter cost;
 # enabling it is a deployment decision, and `SENTIN8_OTEL_ENDPOINT` decides at
 # runtime whether an enabled build actually exports.
-otel = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-otlp"]
+otel = [
+    "dep:opentelemetry",
+    "dep:opentelemetry_sdk",
+    "dep:opentelemetry-otlp",
+    "dep:tracing-opentelemetry",
+]
 
 [dev-dependencies]
 tokio.workspace = true

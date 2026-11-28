@@ -66,17 +66,38 @@ pub fn init(service_name: &str) {
 /// Build the full tracing subscriber with the error metrics layer included.
 /// Services should use this instead of `init_structured_logging_try` when
 /// they want error/warning metrics.
-pub fn build_subscriber(service_name: &str, level: &str) -> impl Subscriber + Send + Sync {
+///
+/// The OpenTelemetry bridge is added when export is active. Without it OTel
+/// only sees spans created through its own API, so every `#[instrument]` in
+/// the platform would be invisible to a collector even with export enabled.
+/// The return type is boxed because the subscriber differs by whether that
+/// layer was added.
+pub fn build_subscriber(service_name: &str, level: &str) -> Box<dyn Subscriber + Send + Sync> {
     init(service_name);
 
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .or_else(|_| tracing_subscriber::EnvFilter::try_new(level))
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
 
-    tracing_subscriber::registry()
+    let base = tracing_subscriber::registry()
         .with(filter)
         .with(crate::structured_logging::Sentin8JsonLayer)
-        .with(ErrorMetricsLayer)
+        .with(ErrorMetricsLayer);
+
+    // Adding the OTel layer changes the subscriber's concrete type, so the two
+    // shapes are boxed. Only this function builds the platform subscriber, so
+    // the choice lives here rather than in every service.
+    #[cfg(feature = "otel")]
+    {
+        match crate::otel_tracing::otel_layer() {
+            Some(layer) => Box::new(base.with(layer)),
+            None => Box::new(base),
+        }
+    }
+    #[cfg(not(feature = "otel"))]
+    {
+        Box::new(base)
+    }
 }
 
 /// Initialise structured logging + error metrics in one shot.

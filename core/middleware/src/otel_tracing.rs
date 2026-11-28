@@ -227,6 +227,36 @@ pub fn tracer() -> Option<()> {
     None
 }
 
+/// The service's tracer name, shared by explicit spans and the bridge.
+pub const TRACER_NAME: &str = "sentin8";
+
+/// A `tracing` layer that forwards every span to the OpenTelemetry exporter.
+///
+/// Without this bridge OpenTelemetry only sees spans created through its own
+/// API, so every `#[instrument]` in the platform would be invisible to a
+/// collector even with export enabled. The bridge is the difference between
+/// "we export spans" and "we export the spans our code actually creates".
+///
+/// Returns `None` when export is not active, so the caller builds a plain
+/// subscriber rather than paying for an unexported layer.
+///
+/// # Examples
+/// ```ignore
+/// // Built once, in the subscriber, not per request:
+/// if let Some(layer) = sentin8_middleware::otel_tracing::otel_layer() {
+///     let subscriber = tracing_subscriber::registry().with(layer);
+/// }
+/// ```
+#[cfg(feature = "otel")]
+pub fn otel_layer<S>(
+) -> Option<tracing_opentelemetry::OpenTelemetryLayer<S, opentelemetry_sdk::trace::SdkTracer>>
+where
+    S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
+{
+    let tracer = tracer()?;
+    Some(tracing_opentelemetry::layer().with_tracer(tracer))
+}
+
 /// Create a `tracing::Span` for an incoming HTTP request, tagged with the
 /// method, path, and (if available) correlation ID.
 pub fn span_for_request(method: &str, path: &str) -> tracing::Span {
@@ -368,6 +398,73 @@ mod export_activation_tests {
             service_name: "test-svc".into(),
             sample_ratio: 1.0,
         }
+    }
+
+    /// Run `f` under a Tokio runtime, because the OTLP gRPC exporter builds
+    /// its tonic channel eagerly and needs a reactor. Production calls
+    /// `init_otel_tracing` from `#[tokio::main]`.
+    fn with_runtime<F: std::future::Future<Output = ()>>(f: F) {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        rt.block_on(f);
+    }
+
+    #[cfg(feature = "otel")]
+    #[test]
+    fn the_bridge_closes_only_when_export_is_active() {
+        // The bridge's whole job: turn `tracing` spans into exported OTel
+        // spans. It must be absent when export is off (no cost, no dangling
+        // exporter) and present exactly when the exporter was installed.
+        with_runtime(async {
+            std::env::remove_var("SENTIN8_OTEL_ENDPOINT");
+            let _ = init_otel_tracing(&cfg());
+            assert!(
+                super::otel_layer::<tracing_subscriber::Registry>().is_none(),
+                "export off means no bridge layer"
+            );
+            std::env::set_var("SENTIN8_OTEL_ENDPOINT", "http://127.0.0.1:4317");
+            assert!(init_otel_tracing(&cfg()).is_ok());
+            assert!(
+                super::otel_layer::<tracing_subscriber::Registry>().is_some(),
+                "export on means the bridge must be installable"
+            );
+            std::env::remove_var("SENTIN8_OTEL_ENDPOINT");
+        });
+    }
+
+    #[cfg(feature = "otel")]
+    #[test]
+    fn a_tracing_span_is_accepted_by_the_bridged_subscriber() {
+        // Proves the layer is usable in a real subscriber stack, which is what
+        // `build_subscriber` does. A layer that type-checks but cannot be
+        // layered would fail here.
+        use tracing_subscriber::layer::SubscriberExt as _;
+        with_runtime(async {
+            std::env::set_var("SENTIN8_OTEL_ENDPOINT", "http://127.0.0.1:4317");
+            assert!(init_otel_tracing(&cfg()).is_ok());
+            let layer = super::otel_layer::<tracing_subscriber::Registry>()
+                .expect("export active, so the layer exists");
+            let subscriber = tracing_subscriber::registry().with(layer);
+            tracing::subscriber::with_default(subscriber, || {
+                let span = tracing::info_span!("bridged", run_id = "abc");
+                let _g = span.enter();
+                tracing::info!("this event should reach the exporter");
+            });
+            std::env::remove_var("SENTIN8_OTEL_ENDPOINT");
+        });
+    }
+
+    #[test]
+    fn the_platform_subscriber_builds_with_and_without_the_bridge() {
+        // `build_subscriber` is what every service actually installs. It must
+        // produce a working subscriber in both feature configurations, since
+        // the bridge's presence is a runtime decision inside it.
+        let sub = super::super::error_metrics::build_subscriber("test-svc", "info");
+        tracing::subscriber::with_default(sub, || {
+            tracing::info!("subscriber installed");
+        });
     }
 
     #[test]
