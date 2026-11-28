@@ -1865,6 +1865,39 @@ mod tests {
     }
 
     #[test]
+    fn holding_subject_is_the_workload_on_the_certificate_path() {
+        // A certificate caller has no bearer claims worth trusting for
+        // ownership; the workload IS the principal. A record it creates is
+        // owned by the workload, which is why it must be a distinct,
+        // recognisable subject rather than a bare client id.
+        let c = AuthContext {
+            claims: claims("ignored-on-this-path", None),
+            workload: Some(WorkloadIdentity {
+                workload: "sentin8-flow".into(),
+                scopes: vec!["sentin8:ai:agent:run".into()],
+                vertical: Some("sentin8".into()),
+                service_type: Some("flow".into()),
+                thumbprint: "t".into(),
+            }),
+        };
+        assert_eq!(c.holding_subject(), "m2m-sentin8-flow");
+    }
+
+    #[test]
+    fn holding_subject_prefers_act_sub_even_with_a_scope_claim() {
+        // A delegated token also carries a scope; the holder is still the
+        // acting user. Guard against a later refactor reading scope as a proxy
+        // for identity.
+        let c = ctx(
+            "m2m-sentin8-flow",
+            Some(serde_json::json!({ "sub": "user-9" })),
+        );
+        let mut c = c;
+        c.claims.scope = "sentin8:ai:agent:run sentin8:ai:conversation:write".into();
+        assert_eq!(c.holding_subject(), "user-9");
+    }
+
+    #[test]
     fn client_options_builder() {
         install_provider();
         let opts = ClientOptions::builder()
