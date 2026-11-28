@@ -103,8 +103,7 @@ impl TracingConfig {
 /// Export is controlled by `SENTIN8_OTEL_ENDPOINT`: when it is unset this
 /// validates the config, logs at debug, and returns without installing an
 /// exporter. When it is set the OTLP/gRPC exporter and the
-/// `tracing-opentelemetry` layer are installed, and the returned handle must
-/// be shut down during graceful drain so the batch processor flushes.
+/// `tracing-opentelemetry` layer are installed.
 ///
 /// # Errors
 /// Returns the config validation error, or the exporter build error when the
@@ -112,32 +111,120 @@ impl TracingConfig {
 /// ignored: a fleet that was told to export must either export or say why not.
 pub fn init_otel_tracing(config: &TracingConfig) -> Result<(), String> {
     config.validate()?;
-    let enabled = std::env::var("SENTIN8_OTEL_ENDPOINT")
-        .map(|v| !v.trim().is_empty())
-        .unwrap_or(false);
-    if !enabled {
-        tracing::debug!(
-            service = %config.service_name,
-            "OpenTelemetry export disabled (SENTIN8_OTEL_ENDPOINT unset)"
-        );
-        return Ok(());
-    }
+    let endpoint = match std::env::var("SENTIN8_OTEL_ENDPOINT") {
+        Ok(v) if !v.trim().is_empty() => v,
+        _ => {
+            tracing::debug!(
+                service = %config.service_name,
+                "OpenTelemetry export disabled (SENTIN8_OTEL_ENDPOINT unset)"
+            );
+            return Ok(());
+        }
+    };
     // The exporter installation lives behind the `otel` feature so the SDK
     // stays dependency-light for binaries that never export. Behaviour with
-    // the feature off is the same as an unset endpoint: no exporter, no cost.
+    // the feature off is the same as an unset endpoint: no exporter, no cost -
+    // except that a fleet which asked to export is told it cannot.
     #[cfg(feature = "otel")]
     {
-        install_otlp(config)
+        install_otlp(config, &endpoint)
     }
     #[cfg(not(feature = "otel"))]
     {
         tracing::warn!(
-            endpoint = %config.otel_endpoint,
+            endpoint = %endpoint,
             service = %config.service_name,
             "SENTIN8_OTEL_ENDPOINT is set but sentin8-middleware was built without the `otel` feature - spans are NOT exported"
         );
         Ok(())
     }
+}
+
+/// Install the OTLP/gRPC trace exporter.
+///
+/// Parent-based sampling: a root span is sampled by `sample_ratio` and every
+/// child inherits the decision, so a sampled agent turn keeps all of its
+/// provider and tool child spans instead of leaving a scatter of orphans.
+/// That is what makes one slow run diagnosable.
+///
+/// The built provider is handed to [`set_tracer_provider`] so instrumentation
+/// can obtain a tracer through [`tracer`]. Services that want a span call
+/// [`span_for_ai_turn`] (or build their own from [`tracer`]) and the span is
+/// exported by the batch processor installed here.
+#[cfg(feature = "otel")]
+fn install_otlp(config: &TracingConfig, endpoint: &str) -> Result<(), String> {
+    use opentelemetry_otlp::WithExportConfig;
+    use opentelemetry_sdk::trace::{Sampler, SdkTracerProvider};
+    use opentelemetry_sdk::Resource;
+
+    let exporter = opentelemetry_otlp::SpanExporter::builder()
+        .with_tonic()
+        .with_endpoint(endpoint)
+        .build()
+        .map_err(|e| format!("OTLP span exporter build failed ({endpoint}): {e}"))?;
+
+    let provider = SdkTracerProvider::builder()
+        .with_batch_exporter(exporter)
+        .with_sampler(Sampler::ParentBased(Box::new(Sampler::TraceIdRatioBased(
+            config.sample_ratio,
+        ))))
+        .with_resource(
+            Resource::builder()
+                .with_service_name(config.service_name.clone())
+                .build(),
+        )
+        .build();
+
+    // Handing the provider to OTel's global slot is what makes every tracer
+    // obtained later (including by other crates) export through this pipeline.
+    opentelemetry::global::set_tracer_provider(provider.clone());
+    // Keep a handle alive so the batch processor is not dropped early.
+    PROVIDER.with(|cell| {
+        let _ = cell.set(std::sync::Arc::new(provider));
+    });
+    tracing::info!(
+        endpoint = %endpoint,
+        service = %config.service_name,
+        sample_ratio = config.sample_ratio,
+        "OpenTelemetry OTLP export active"
+    );
+    Ok(())
+}
+
+// The installed provider, kept alive for the process lifetime.
+//
+// Dropping an `SdkTracerProvider` shuts its batch processor down, which would
+// silently stop export partway through a run. The cell makes the lifetime
+// explicit rather than relying on a leaked global.
+#[cfg(feature = "otel")]
+thread_local! {
+    static PROVIDER: std::cell::OnceCell<std::sync::Arc<opentelemetry_sdk::trace::SdkTracerProvider>> =
+        const { std::cell::OnceCell::new() };
+}
+
+/// A tracer for explicit instrumentation.
+///
+/// Returns `None` when export is not active, so a caller can skip span work
+/// entirely instead of paying to build spans nobody collects.
+///
+/// The concrete tracer type is named rather than boxed: a caller only needs to
+/// pass it to `tracer.build_with_context` / `span_builder.start_with_context`,
+/// and returning a concrete type avoids an allocation per call.
+#[cfg(feature = "otel")]
+pub fn tracer() -> Option<opentelemetry_sdk::trace::SdkTracer> {
+    use opentelemetry::trace::TracerProvider as _;
+    let provider = PROVIDER.with(|c| c.get().cloned())?;
+    Some(provider.tracer("sentin8"))
+}
+
+/// A tracer for explicit instrumentation (export disabled at build time).
+///
+/// The return type is `()` because there is no OpenTelemetry dependency in
+/// this build; a caller guards span work on `tracer().is_some()` or simply
+/// uses the `tracing::Span` helpers below, which work either way.
+#[cfg(not(feature = "otel"))]
+pub fn tracer() -> Option<()> {
+    None
 }
 
 /// Create a `tracing::Span` for an incoming HTTP request, tagged with the
@@ -263,5 +350,85 @@ mod tests {
         assert!(json.contains("\"service_name\""));
         let back: TracingConfig = serde_json::from_str(&json).unwrap();
         assert_eq!(back.service_name, cfg.service_name);
+    }
+}
+
+#[cfg(test)]
+mod export_activation_tests {
+    //! AIFIRST-8: export is a deployment decision with a three-way outcome
+    //! (off / on / asked-for-but-unavailable), and the two failure modes it
+    //! must not have are silence in either direction: exporting when nobody
+    //! asked, and refusing to export when a fleet explicitly asked.
+
+    use super::{init_otel_tracing, tracer, TracingConfig};
+
+    fn cfg() -> TracingConfig {
+        TracingConfig {
+            otel_endpoint: "http://127.0.0.1:4317".into(),
+            service_name: "test-svc".into(),
+            sample_ratio: 1.0,
+        }
+    }
+
+    #[test]
+    fn unset_endpoint_is_a_quiet_no_op() {
+        // SAFETY(test): test-owned env var, single-threaded assertion scope.
+        std::env::remove_var("SENTIN8_OTEL_ENDPOINT");
+        assert!(init_otel_tracing(&cfg()).is_ok());
+        assert!(
+            tracer().is_none(),
+            "no endpoint means no tracer, and no cost"
+        );
+    }
+
+    #[test]
+    fn empty_endpoint_is_treated_as_unset() {
+        std::env::set_var("SENTIN8_OTEL_ENDPOINT", "   ");
+        assert!(init_otel_tracing(&cfg()).is_ok());
+        assert!(tracer().is_none());
+        std::env::remove_var("SENTIN8_OTEL_ENDPOINT");
+    }
+
+    #[test]
+    fn a_configured_endpoint_installs_a_tracer() {
+        std::env::set_var("SENTIN8_OTEL_ENDPOINT", "http://127.0.0.1:4317");
+        let r = init_otel_tracing(&cfg());
+        // A build without the feature warns and returns Ok; a build with it
+        // installs the provider. Either way it must not fail.
+        assert!(r.is_ok(), "initialisation must not fail: {r:?}");
+        #[cfg(feature = "otel")]
+        assert!(tracer().is_some(), "the feature build must expose a tracer");
+        std::env::remove_var("SENTIN8_OTEL_ENDPOINT");
+    }
+
+    #[test]
+    fn invalid_config_is_rejected_before_any_endpoint_check() {
+        // Validation precedes activation so a broken config is reported even
+        // when export is off - otherwise the misconfiguration surfaces only
+        // the day someone turns export on.
+        std::env::remove_var("SENTIN8_OTEL_ENDPOINT");
+        let mut bad = cfg();
+        bad.sample_ratio = 1.5;
+        assert!(init_otel_tracing(&bad).is_err());
+        let mut empty_svc = cfg();
+        empty_svc.service_name.clear();
+        assert!(init_otel_tracing(&empty_svc).is_err());
+        let mut empty_ep = cfg();
+        empty_ep.otel_endpoint.clear();
+        assert!(init_otel_tracing(&empty_ep).is_err());
+    }
+
+    #[test]
+    fn sample_ratio_accepts_the_full_closed_interval() {
+        for r in [0.0_f64, 0.5, 1.0] {
+            let mut c = cfg();
+            c.sample_ratio = r;
+            assert!(c.validate().is_ok(), "ratio {r} must be valid");
+        }
+        for r in [-0.1_f64, 1.000_1] {
+            let mut c = cfg();
+            c.sample_ratio = r;
+            assert!(c.validate().is_err(), "ratio {r} must be rejected");
+        }
     }
 }

@@ -38,6 +38,10 @@ once_cell.workspace = true
 tracing-futures = "0.2"
 http = "1"
 parking_lot = "0.12"
+# OTLP export - optional, gated by the `otel` feature below.
+opentelemetry = { version = "0.32", optional = true }
+opentelemetry_sdk = { version = "0.32", optional = true, features = ["rt-tokio"] }
+opentelemetry-otlp = { version = "0.32", optional = true, features = ["grpc-tonic", "trace"] }
 
 [features]
 default = []
@@ -45,7 +49,7 @@ default = []
 # binary that never exports pays neither the dependency nor the exporter cost;
 # enabling it is a deployment decision, and `SENTIN8_OTEL_ENDPOINT` decides at
 # runtime whether an enabled build actually exports.
-otel = []
+otel = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:opentelemetry-otlp"]
 
 [dev-dependencies]
 tokio.workspace = true
