@@ -434,6 +434,48 @@ mod export_activation_tests {
         rt.block_on(f);
     }
 
+    #[test]
+    fn export_active_is_false_before_any_initialisation() {
+        // The probe exists so a caller can report whether spans are really
+        // leaving the process. "Compiled in" and "exporting" are different
+        // facts, and conflating them is how the plane looked healthy while
+        // exporting nothing.
+        std::env::remove_var("SENTIN8_OTEL_ENDPOINT");
+        let _ = init_otel_tracing(&cfg());
+        assert!(
+            !super::export_active(),
+            "no endpoint means not exporting, whatever the build contains"
+        );
+    }
+
+    #[cfg(not(feature = "otel"))]
+    #[test]
+    fn export_active_is_false_without_the_otel_feature() {
+        // A build without the exporter can never be exporting, even when the
+        // endpoint is set. A caller reporting status must not claim otherwise.
+        // Feature-gated to the build it describes: with the feature ON this
+        // assertion is simply false, and constructing the exporter needs a
+        // runtime.
+        std::env::set_var("SENTIN8_OTEL_ENDPOINT", "http://127.0.0.1:4317");
+        let _ = init_otel_tracing(&cfg());
+        assert!(!super::export_active(), "feature off cannot export");
+        std::env::remove_var("SENTIN8_OTEL_ENDPOINT");
+    }
+
+    #[cfg(feature = "otel")]
+    #[test]
+    fn export_active_is_true_after_a_successful_install() {
+        with_runtime(async {
+            std::env::set_var("SENTIN8_OTEL_ENDPOINT", "http://127.0.0.1:4317");
+            assert!(init_otel_tracing(&cfg()).is_ok());
+            assert!(
+                super::export_active(),
+                "a successful install must report active - otherwise the one                  log line an operator relies on lies"
+            );
+            std::env::remove_var("SENTIN8_OTEL_ENDPOINT");
+        });
+    }
+
     #[cfg(feature = "otel")]
     #[test]
     fn the_bridge_closes_only_when_export_is_active() {
