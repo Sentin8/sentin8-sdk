@@ -53,3 +53,12 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 mockito = "1"
 # Test-only: install the Graviola PQ provider (reqwest panics without one).
 sentin8-tls = { workspace = true }
+
+[features]
+default = ["otel"]
+# OpenTelemetry export for every service that boots on the shell. On by
+# default: a platform whose observability must be opted into by each service
+# ends up with services nobody can see. Whether an enabled binary actually
+# exports is decided at runtime by SENTIN8_OTEL_ENDPOINT, so a dev fleet pays
+# nothing while a deployment is observable without a rebuild.
+otel = ["sentin8-shell/otel"]
