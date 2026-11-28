@@ -391,14 +391,25 @@ mod export_activation_tests {
 
     #[test]
     fn a_configured_endpoint_installs_a_tracer() {
-        std::env::set_var("SENTIN8_OTEL_ENDPOINT", "http://127.0.0.1:4317");
-        let r = init_otel_tracing(&cfg());
-        // A build without the feature warns and returns Ok; a build with it
-        // installs the provider. Either way it must not fail.
-        assert!(r.is_ok(), "initialisation must not fail: {r:?}");
-        #[cfg(feature = "otel")]
-        assert!(tracer().is_some(), "the feature build must expose a tracer");
-        std::env::remove_var("SENTIN8_OTEL_ENDPOINT");
+        // The OTLP gRPC exporter builds its tonic channel eagerly, which
+        // requires a Tokio reactor. In production `init_otel_tracing` is
+        // called from `#[tokio::main]`, so this test must supply the same
+        // context rather than asserting on a runtime the exporter will never
+        // have.
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        rt.block_on(async {
+            std::env::set_var("SENTIN8_OTEL_ENDPOINT", "http://127.0.0.1:4317");
+            let r = init_otel_tracing(&cfg());
+            // A build without the feature warns and returns Ok; a build with
+            // it installs the provider. Either way it must not fail.
+            assert!(r.is_ok(), "initialisation must not fail: {r:?}");
+            #[cfg(feature = "otel")]
+            assert!(tracer().is_some(), "the feature build must expose a tracer");
+            std::env::remove_var("SENTIN8_OTEL_ENDPOINT");
+        });
     }
 
     #[test]
