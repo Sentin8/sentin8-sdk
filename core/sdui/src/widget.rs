@@ -3,9 +3,9 @@
 // SPDX-FileCopyrightText: Copyright Contributors to the Sentin8:SDK
 // SPDX-License-Identifier: Apache-2.0
 
-//! RFW widget types - the declarative widget tree that services return.
+//! SDUI widget types - the declarative widget tree that services return.
 //!
-//! The Sentin8:Dash Flutter RFW runtime inflates these into native Flutter
+//! The Sentin8:Dash Flutter SDUI runtime inflates these into native Flutter
 //! widgets. Every widget type is a plain serializable struct; the renderer
 //! has no knowledge of any service.
 
@@ -16,7 +16,7 @@ use utoipa::ToSchema;
 
 // ── Top-level enum ──
 
-/// A single node in the remote widget tree.
+/// A single node in the SDUI widget tree.
 ///
 /// The type is recursive (containers hold child trees), so [`ToSchema`]
 /// is implemented manually as a one-of of the variant schemas - the
@@ -24,7 +24,7 @@ use utoipa::ToSchema;
 /// variants' own schemas.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type")]
-pub enum RemoteWidget {
+pub enum SduiWidget {
     /// A vertical or horizontal container holding child widgets.
     Container(WidgetContainer),
     /// A text label with optional styling.
@@ -66,10 +66,10 @@ pub struct WidgetContainer {
     /// Child widgets.
     ///
     /// `no_recursion` keeps the derive from forwarding the reference
-    /// collection back into [`RemoteWidget`]'s manual `ToSchema::schemas` -
-    /// recursion terminates at the `$ref` (see the RemoteWidget schema impl).
+    /// collection back into [`SduiWidget`]'s manual `ToSchema::schemas` -
+    /// recursion terminates at the `$ref` (see the SduiWidget schema impl).
     #[schema(no_recursion)]
-    pub children: Vec<RemoteWidget>,
+    pub children: Vec<SduiWidget>,
 }
 
 /// Layout direction for a container's children.
@@ -380,10 +380,10 @@ pub struct WidgetCard {
     /// Card subtitle.
     #[serde(default)]
     pub subtitle: Option<String>,
-    /// Card body widgets (`no_recursion` - see [`RemoteWidget`]).
+    /// Card body widgets (`no_recursion` - see [`SduiWidget`]).
     #[serde(default)]
     #[schema(no_recursion)]
-    pub children: Vec<RemoteWidget>,
+    pub children: Vec<SduiWidget>,
     /// Buttons rendered in the card footer/header.
     #[serde(default)]
     pub actions: Vec<WidgetButton>,
@@ -439,9 +439,9 @@ pub struct WidgetNative {
 /// A horizontal layout row.
 #[derive(ToSchema, Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct WidgetRow {
-    /// Child widgets (`no_recursion` - see [`RemoteWidget`]).
+    /// Child widgets (`no_recursion` - see [`SduiWidget`]).
     #[schema(no_recursion)]
-    pub children: Vec<RemoteWidget>,
+    pub children: Vec<SduiWidget>,
     /// Gap between children.
     #[serde(default)]
     pub spacing: f64,
@@ -450,9 +450,9 @@ pub struct WidgetRow {
 /// A vertical layout column.
 #[derive(ToSchema, Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct WidgetColumn {
-    /// Child widgets (`no_recursion` - see [`RemoteWidget`]).
+    /// Child widgets (`no_recursion` - see [`SduiWidget`]).
     #[schema(no_recursion)]
-    pub children: Vec<RemoteWidget>,
+    pub children: Vec<SduiWidget>,
     /// Gap between children.
     #[serde(default)]
     pub spacing: f64,
@@ -467,7 +467,7 @@ pub struct WidgetSpacer {
 }
 
 // ── Manual recursion-breaking schema ─────────────────────────────────────
-// `RemoteWidget` is a recursive tree (WidgetContainer.children, WidgetCard,
+// `SduiWidget` is a recursive tree (WidgetContainer.children, WidgetCard,
 // WidgetRow, WidgetColumn). A ToSchema derive inlines the full variant tree
 // at every recursion level and the utoipa generator recurses forever, so the
 // impl is hand-written here (DESIGN.md §3.2, "Recursive widget tree"):
@@ -477,15 +477,15 @@ pub struct WidgetSpacer {
 //   plus the variant struct's own properties inlined - exactly the shape the
 //   derive produces for an internally-tagged enum - so the component body is
 //   a genuine union, never a bare self-`$ref` (a degenerate
-//   `{"$ref": "#/components/schemas/RemoteWidget"}` body breaks redocly's
+//   `{"$ref": "#/components/schemas/SduiWidget"}` body breaks redocly's
 //   bundler with "Self-referencing circular pointer" and silently skips
-//   site doc generation for every unit carrying RFW pages).
+//   site doc generation for every unit carrying SDUI pages).
 // - `ToSchema::schemas()` registers the variant structs so their `$ref`-able
 //   components exist alongside the union.
 // - Recursion terminates through property `$$ref`s: variant structs keep
-//   their `children: Vec<RemoteWidget>` references, which resolve against
+//   their `children: Vec<SduiWidget>` references, which resolve against
 //   this same component without re-inlining it.
-impl utoipa::PartialSchema for RemoteWidget {
+impl utoipa::PartialSchema for SduiWidget {
     fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
         use utoipa::openapi::schema::{Schema, SchemaType};
         use utoipa::openapi::OneOfBuilder;
@@ -543,13 +543,13 @@ impl utoipa::PartialSchema for RemoteWidget {
     }
 }
 
-impl utoipa::ToSchema for RemoteWidget {
+impl utoipa::ToSchema for SduiWidget {
     fn name() -> std::borrow::Cow<'static, str> {
-        std::borrow::Cow::Borrowed("RemoteWidget")
+        std::borrow::Cow::Borrowed("SduiWidget")
     }
 
     /// Register the variant structs reachable from the union so their
-    /// components are emitted alongside `RemoteWidget`.
+    /// components are emitted alongside `SduiWidget`.
     fn schemas(
         schemas: &mut Vec<(
             String,
@@ -569,7 +569,7 @@ impl utoipa::ToSchema for RemoteWidget {
         // Each variant struct pulls in its own field types (ContainerDirection,
         // WidgetDataTableColumn, FormFieldType, ...) - their components must be
         // registered for the inline `$ref`s in the oneOf items to resolve.
-        // Variant `children` references resolve against the RemoteWidget
+        // Variant `children` references resolve against the SduiWidget
         // component itself.
         push_variant!(WidgetContainer);
         push_variant!(WidgetText);

@@ -3,9 +3,9 @@
 // SPDX-FileCopyrightText: Copyright Contributors to the Sentin8:SDK
 // SPDX-License-Identifier: Apache-2.0
 
-//! sentin8-rfw - Remote Flutter Widget (RFW) types for service-owned admin UI.
+//! sentin8-sdui - Server-Driven UI (SDUI) types for service-owned admin UI.
 //!
-//! Every service that provides admin UI exposes RFW definitions via
+//! Every service that provides admin UI exposes SDUI definitions via
 //! `GET /v1/admin/ui/{page}`. The Sentin8:Dash fetches these at runtime,
 //! inflates them into native Flutter widgets, and proxies form submissions
 //! back to the service via `POST /v1/admin/{resource}`.
@@ -25,13 +25,13 @@ pub use page::{AdminPage, AdminUiAction, AdminUiActionType, AdminUiPage};
 pub use policy_pages::policy_page;
 pub use response::AdminUiResponse;
 pub use widget::{
-    FormFieldOption, FormFieldValidation, RemoteWidget, WidgetButton, WidgetCard, WidgetChart,
+    FormFieldOption, FormFieldValidation, SduiWidget, WidgetButton, WidgetCard, WidgetChart,
     WidgetContainer, WidgetDataTable, WidgetDataTableColumn, WidgetForm, WidgetFormField,
     WidgetNative, WidgetText, WidgetTextType,
 };
 
 // Wire-contract tests - what every service's `GET /v1/admin/ui/{page}`
-// must produce for the dash RFW renderer.
+// must produce for the dash SDUI renderer.
 
 #[cfg(test)]
 mod tests {
@@ -47,13 +47,13 @@ mod tests {
 
     fn sample_page() -> AdminUiPage {
         AdminPage::new("Accounts")
-            .widget(RemoteWidget::Text(WidgetText {
+            .widget(SduiWidget::Text(WidgetText {
                 text: "All accounts".into(),
                 text_type: WidgetTextType::Heading,
                 align: TextAlign::Left,
                 max_lines: Some(2),
             }))
-            .widget(RemoteWidget::DataTable(WidgetDataTable {
+            .widget(SduiWidget::DataTable(WidgetDataTable {
                 columns: vec![WidgetDataTableColumn {
                     key: "iban".into(),
                     label: "IBAN".into(),
@@ -124,8 +124,8 @@ mod tests {
     #[test]
     fn tagged_enum_wire_names() {
         // serde tag = "type" with default (PascalCase) variant names - the
-        // dash RFW runtime dispatches on these exact strings.
-        let w = RemoteWidget::Card(WidgetCard {
+        // dash SDUI runtime dispatches on these exact strings.
+        let w = SduiWidget::Card(WidgetCard {
             title: Some("Balances".into()),
             subtitle: None,
             children: vec![],
@@ -133,7 +133,7 @@ mod tests {
         });
         let v = serde_json::to_value(&w).unwrap();
         assert_eq!(v["type"], "Card");
-        let w2 = RemoteWidget::Chart(WidgetChart {
+        let w2 = SduiWidget::Chart(WidgetChart {
             chart_type: ChartType::Line,
             data_endpoint: "/balances/history".into(),
             title: None,
@@ -209,7 +209,7 @@ mod tests {
                 equals: json!("staff"),
             }),
         };
-        let form = RemoteWidget::Form(WidgetForm {
+        let form = SduiWidget::Form(WidgetForm {
             fields: vec![f],
             submit_endpoint: "/providers".into(),
             submit_label: "Save".into(),
@@ -220,7 +220,7 @@ mod tests {
         let field = &v["fields"][0];
         assert_eq!(field["visible_if"]["field"], "auth_mode");
         assert_eq!(field["visible_if"]["equals"], "staff");
-        let back: RemoteWidget = serde_json::from_value(v).unwrap();
+        let back: SduiWidget = serde_json::from_value(v).unwrap();
         assert_eq!(back, form);
     }
 
@@ -254,14 +254,14 @@ mod tests {
 
     #[test]
     fn native_widget_props_roundtrip() {
-        let n = RemoteWidget::Native(WidgetNative {
+        let n = SduiWidget::Native(WidgetNative {
             widget_name: "payment_simulator".into(),
             props: json!({"instruction_id": "i-1"}),
             data_endpoint: Some("/payment-instructions".into()),
         });
         let v = serde_json::to_value(&n).unwrap();
         assert_eq!(v["widget_name"], "payment_simulator");
-        let back: RemoteWidget = serde_json::from_value(v).unwrap();
+        let back: SduiWidget = serde_json::from_value(v).unwrap();
         assert_eq!(back, n);
     }
 }

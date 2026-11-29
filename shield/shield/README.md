@@ -73,7 +73,7 @@ Components:
   Sentin8:Auth with a 30 s TTL cache per (env, subject)), relation-tuple
   and principal-attribute loaders, and identity types.
 - **`admin`** - the shared policy-admin API (sets, relations, attributes
-  CRUD + RFW POST aliases for the Dash renderer), enforce/shadow
+  CRUD + SDUI POST aliases for the Dash renderer), enforce/shadow
   promotion, and server-side simulation.
 - **`stat_emit`** - best-effort decision telemetry published to MemBus
   (`stat:telemetry` Pub/Sub family, consumed by Sentin8:Stat); fire-and-forget,

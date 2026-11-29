@@ -5,7 +5,7 @@
 
 [package]
 name = "sentin8"
-version = "1.0.0"
+version = "1.0.1"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
@@ -40,7 +40,7 @@ sentin8-openapi = { workspace = true }
 sentin8-outbox = { workspace = true }
 sentin8-shield = { workspace = true }
 sentin8-registration = { workspace = true }
-sentin8-rfw = { workspace = true }
+sentin8-sdui = { workspace = true }
 sentin8-service-discovery = { workspace = true }
 sentin8-shell = { workspace = true }
 sentin8-tls = { workspace = true }

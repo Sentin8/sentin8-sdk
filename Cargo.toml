@@ -25,7 +25,7 @@ members = [
     "core/build-info",
     "core/idempotency",
     "core/registration",
-    "core/rfw",
+    "core/sdui",
     "core/openapi",
     "core/middleware",
     "core/mdoc",
@@ -148,7 +148,7 @@ sentin8-config = { path = "core/config" }
 sentin8-build-info = { path = "core/build-info" }
 sentin8-idempotency = { path = "core/idempotency" }
 sentin8-registration = { path = "core/registration" }
-sentin8-rfw = { path = "core/rfw" }
+sentin8-sdui = { path = "core/sdui" }
 sentin8-openapi = { path = "core/openapi" }
 sentin8-middleware = { path = "core/middleware", default-features = false }
 sentin8-cbor-mdoc = { path = "core/mdoc" }

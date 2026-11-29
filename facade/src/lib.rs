@@ -22,7 +22,7 @@
 //! | [`tls`] | tls · tls-contracts | Post-quantum TLS termination library + contracts |
 //!
 //! Infrastructure crates (config, errors, crypto, shell, shield, membus,
-//! middleware, openapi, rfw, registration, audit, idempotency,
+//! middleware, openapi, sdui, registration, audit, idempotency,
 //! build-info, service-discovery) re-export at the top level:
 //! `sentin8::shell`, `sentin8::shield`, …
 //!
@@ -57,7 +57,7 @@ pub use sentin8_membus as membus;
 pub use sentin8_middleware as middleware;
 pub use sentin8_openapi as openapi;
 pub use sentin8_registration as registration;
-pub use sentin8_rfw as rfw;
+pub use sentin8_sdui as sdui;
 pub use sentin8_service_discovery as service_discovery;
 pub use sentin8_shell as shell;
 pub use sentin8_shield as shield;

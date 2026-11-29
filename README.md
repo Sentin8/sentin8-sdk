@@ -7,7 +7,7 @@
 ## Summary
 
 One cargo workspace holding the platform's shared-plane crates: the core
-layer (errors, crypto, config, build-info, idempotency, registration, rfw,
+layer (errors, crypto, config, build-info, idempotency, registration, sdui,
 openapi, middleware, service-discovery), the identity layer (jwt, fapi,
 m2m, auth-client), the TLS plane, the bus plane (contracts, client, membus,
 outbox), the Shield policy engine, the service shell + audit, and the
@@ -50,7 +50,7 @@ graph TD
         BLD[build-info]
         IDE[idempotency]
         REG[registration]
-        RFW[rfw]
+        SDUI[sdui]
         OAS[openapi]
         MW[middleware]
         SD[service-discovery]

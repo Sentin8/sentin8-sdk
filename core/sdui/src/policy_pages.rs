@@ -3,7 +3,7 @@
 // SPDX-FileCopyrightText: Copyright Contributors to the Sentin8:SDK
 // SPDX-License-Identifier: Apache-2.0
 
-//! Shared Policy Studio RFW pages.
+//! Shared Policy Studio SDUI pages.
 //!
 //! Every adopting service serves the same four admin pages from its
 //! `GET /v1/admin/ui/{page}` handler by calling these constructors with its
@@ -24,7 +24,7 @@
 
 use crate::page::{AdminPage, AdminUiAction, AdminUiActionType};
 use crate::widget::{
-    ButtonType, FormFieldOption, FormFieldType, FormFieldValidation, FormMethod, RemoteWidget,
+    ButtonType, FormFieldOption, FormFieldType, FormFieldValidation, FormMethod, SduiWidget,
     WidgetButton, WidgetDataTable, WidgetDataTableColumn, WidgetForm, WidgetFormField,
     WidgetNative,
 };
@@ -55,8 +55,8 @@ fn table_with_actions(
     columns: Vec<WidgetDataTableColumn>,
     endpoint: &str,
     row_actions: Vec<WidgetButton>,
-) -> RemoteWidget {
-    RemoteWidget::DataTable(WidgetDataTable {
+) -> SduiWidget {
+    SduiWidget::DataTable(WidgetDataTable {
         columns,
         data_endpoint: endpoint.into(),
         sortable: true,
@@ -68,8 +68,8 @@ fn table_with_actions(
     })
 }
 
-fn table(columns: Vec<WidgetDataTableColumn>, endpoint: &str) -> RemoteWidget {
-    RemoteWidget::DataTable(WidgetDataTable {
+fn table(columns: Vec<WidgetDataTableColumn>, endpoint: &str) -> SduiWidget {
+    SduiWidget::DataTable(WidgetDataTable {
         columns,
         data_endpoint: endpoint.into(),
         sortable: true,
@@ -192,7 +192,7 @@ pub fn policy_sets_page(service_type: &str) -> AdminPage {
 /// and redirects the renderer to the editor (§3.7).
 pub fn policy_sets_new_page(service_type: &str) -> AdminPage {
     AdminPage::new("New Policy Set")
-        .widget(RemoteWidget::Form(WidgetForm {
+        .widget(SduiWidget::Form(WidgetForm {
             fields: vec![
                 WidgetFormField {
                     key: "policy_set_name".into(),
@@ -250,7 +250,7 @@ pub fn policy_sets_new_page(service_type: &str) -> AdminPage {
 /// is extracted from the page path by the caller and embedded CONCRETELY in
 /// the native widget props (the renderer has no row context here).
 pub fn policy_edit_page(service_type: &str, set_name: &str) -> AdminPage {
-    AdminPage::new("Policy Studio").widget(RemoteWidget::Native(WidgetNative {
+    AdminPage::new("Policy Studio").widget(SduiWidget::Native(WidgetNative {
         widget_name: "policy_simulator".into(),
         props: serde_json::json!({
             "policy_set_name": set_name,
@@ -308,24 +308,24 @@ pub fn policy_page(service_type: &str, page: &str) -> Option<AdminPage> {
 // ── Shared admin-data response types (typed bodies) ─────────────
 
 /// The `GET /v1/admin/{resource}` rows payload: the per-resource row
-/// documents the RFW DataTable renders (row cells and per-resource
-/// column sets are service-defined; the RFW renderer reads them
+/// documents the SDUI DataTable renders (row cells and per-resource
+/// column sets are service-defined; the SDUI renderer reads them
 /// dynamically).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AdminDataRows {
-    /// The default `{ items: [rows] }` envelope the RFW table reads.
+    /// The default `{ items: [rows] }` envelope the SDUI table reads.
     Items {
         /// The row documents.
         items: Vec<serde_json::Value>,
     },
 }
 
-/// A mutation acknowledgement returning an RFW redirect (the
+/// A mutation acknowledgement returning an SDUI redirect (the
 /// POST-only renderer navigates to `route` after the action).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 pub struct AdminRedirectAck {
-    /// The RFW envelope tag (`redirect`).
+    /// The SDUI envelope tag (`redirect`).
     #[serde(rename = "response_type")]
     pub response_type: String,
     /// The admin-relative route to navigate to.

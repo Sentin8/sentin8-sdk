@@ -3,9 +3,9 @@
 // SPDX-FileCopyrightText: Copyright Contributors to the Sentin8:SDK
 // SPDX-License-Identifier: Apache-2.0
 
-//! RFW page definitions - the top-level structure returned by `GET /v1/admin/ui/{page}`.
+//! SDUI page definitions - the top-level structure returned by `GET /v1/admin/ui/{page}`.
 
-use crate::widget::RemoteWidget;
+use crate::widget::SduiWidget;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -15,7 +15,7 @@ pub struct AdminUiPage {
     /// The page title (shown in breadcrumb and header).
     pub title: String,
     /// The root widget tree.
-    pub widgets: Vec<RemoteWidget>,
+    pub widgets: Vec<SduiWidget>,
     /// Optional actions shown in the page header (buttons).
     #[serde(default)]
     pub actions: Vec<AdminUiAction>,
@@ -56,7 +56,7 @@ pub enum AdminUiActionType {
 #[derive(ToSchema, Debug, Clone)]
 pub struct AdminPage {
     title: String,
-    widgets: Vec<RemoteWidget>,
+    widgets: Vec<SduiWidget>,
     actions: Vec<AdminUiAction>,
 }
 
@@ -71,13 +71,13 @@ impl AdminPage {
     }
 
     /// Append one widget.
-    pub fn widget(mut self, widget: RemoteWidget) -> Self {
+    pub fn widget(mut self, widget: SduiWidget) -> Self {
         self.widgets.push(widget);
         self
     }
 
     /// Replace the widget list.
-    pub fn widgets(mut self, widgets: Vec<RemoteWidget>) -> Self {
+    pub fn widgets(mut self, widgets: Vec<SduiWidget>) -> Self {
         self.widgets = widgets;
         self
     }

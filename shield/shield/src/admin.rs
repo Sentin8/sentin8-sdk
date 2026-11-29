@@ -279,7 +279,7 @@ where
     let sets: Vec<PolicySetRow> = rows
         .iter()
         .map(|r| PolicySetRow {
-            // id = the set name - the RFW row actions substitute {id}
+            // id = the set name - the SDUI row actions substitute {id}
             // from this field; without it every Delete/Enforce
             // click POSTed `policy-sets//delete` (empty id → 404).
             id: r.get::<String, _>("policy_set_name"),
@@ -609,7 +609,7 @@ where
     }))
 }
 
-/// `POST /v1/admin/policy-sets/{mode}` body (RFW row actions).
+/// `POST /v1/admin/policy-sets/{mode}` body (SDUI row actions).
 #[derive(Deserialize, utoipa::ToSchema)]
 pub struct PolicyModeBody {
     pub policy_set_name: String,
@@ -695,8 +695,8 @@ async fn flip_policy_mode(
     }))
 }
 
-// ── RFW renderer helpers ──────────────────────────────────
-// The RFW renderer only supports POST and submits row
+// ── SDUI renderer helpers ──────────────────────────────────
+// The SDUI renderer only supports POST and submits row
 // actions with an empty body and no row context, so every mutation the UI
 // needs gets a POST alias whose target is identified by the PATH (not the
 // body). CLI callers keep the canonical verbs.
@@ -708,7 +708,7 @@ pub const MAX_POLICY_TEXT_BYTES: usize = 64 * 1024;
 pub const MAX_SCHEMA_TEXT_BYTES: usize = 64 * 1024;
 
 /// Normalize the optional Shield schema from a request body: an empty or
-/// whitespace-only string means "no schema". The RFW form renderer submits
+/// whitespace-only string means "no schema". The SDUI form renderer submits
 /// `""` for untouched optional textareas (`onSaved: v ?? ""`), which would
 /// otherwise be schema-VALIDATED (and fail to parse) instead of being
 /// treated as absent - the create form 422'd every submit that left the
@@ -744,7 +744,7 @@ fn check_text_caps(policies: &str, schema: Option<&str>) -> Result<(), (StatusCo
 }
 
 /// `POST /v1/admin/policy-sets` - create a tenant policy set (name in body).
-/// The RFW create form is POST-only and cannot PUT to a path with
+/// The SDUI create form is POST-only and cannot PUT to a path with
 /// the name; the shared `put_policy_set` core runs with `origin='tenant'`
 /// validation, then the renderer is redirected to the editor page.
 #[derive(Deserialize, utoipa::ToSchema)]
@@ -814,7 +814,7 @@ where
     .into_response())
 }
 
-/// `POST /v1/admin/policy-sets/{name}/save` - PUT alias for the RFW
+/// `POST /v1/admin/policy-sets/{name}/save` - PUT alias for the SDUI
 /// renderer. Identical body + validation to the canonical PUT.
 pub async fn save_policy_set<T>(
     State(st): State<T>,
@@ -831,7 +831,7 @@ where
 }
 
 /// Path-param row-action alias: `POST …/{name}/enforce|shadow|
-/// disable|delete` - the RFW row action submits an empty body, so the target
+/// disable|delete` - the SDUI row action submits an empty body, so the target
 /// set and the operation come from the path. One route shape serves all four
 /// actions (axum's matchit router cannot register `{name}/delete` next to
 /// `{name}/{action}` without a conflict), so this dispatcher covers both
@@ -886,7 +886,7 @@ where
 }
 
 /// `POST /v1/admin/relations/{id}/delete` - row-action alias.
-/// `id` is the colon-joined tuple the RFW list emits
+/// `id` is the colon-joined tuple the SDUI list emits
 /// (`subject_type:subject_id:relation:object_type:object_id`) - the
 /// renderer substitutes only `{id}`, so the tuple rides one segment.
 pub async fn admin_delete_relation<T>(
@@ -924,7 +924,7 @@ where
 }
 
 /// `POST /v1/admin/attributes/{id}/delete` - row-action alias.
-/// `id` is `subject_id:attr_key` as emitted by the RFW list; splitn(2)
+/// `id` is `subject_id:attr_key` as emitted by the SDUI list; splitn(2)
 /// keeps any colons inside the attribute key.
 pub async fn admin_delete_attribute<T>(
     st: State<T>,
@@ -1529,10 +1529,10 @@ where
 
 // ── Typed admin responses (no free-form bodies) ────────────────
 
-/// One policy set in the list view (the RFW row shape).
+/// One policy set in the list view (the SDUI row shape).
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
 pub struct PolicySetRow {
-    /// The set name; doubles as the RFW row id.
+    /// The set name; doubles as the SDUI row id.
     pub id: String,
     /// The set name.
     pub policy_set_name: String,

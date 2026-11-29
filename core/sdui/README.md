@@ -1,4 +1,4 @@
-# Design Doc: sentin8-rfw (Remote Flutter Widget Admin UI Types)
+# Design Doc: sentin8-sdui (Server-Driven UI Admin UI Types)
 
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](../../../LICENSE)
 [![Built with Rust](https://img.shields.io/badge/Built%20with-Rust-orange.svg)](https://www.rust-lang.org/)
@@ -7,7 +7,7 @@
 
 ## 1. Summary
 
-`sentin8-rfw` defines the declarative Remote UI contract between backend
+`sentin8-sdui` defines the declarative Server-Driven UI contract between backend
 services and the Sentin8:Dash rendering host. Every service that provides
 admin UI returns these widget-tree definitions from
 `GET /v1/admin/ui/{page}`; the Dash Flutter runtime inflates them into
@@ -20,7 +20,7 @@ Policy Studio page constructors every adopting service reuses.
 - **Dash must know nothing about services.** The admin UI host is a pure
   rendering engine with zero compile-time knowledge of verticals or
   platform services. If Dash embedded even one service's page, every new
-  service would require a Dash release. RFW definitions turn admin UI into
+  service would require a Dash release. SDUI definitions turn admin UI into
   runtime data.
 - **Backend-owned UX.** The service that owns the domain also owns its
   admin experience - forms, tables, and actions evolve with the service,
@@ -34,7 +34,7 @@ Policy Studio page constructors every adopting service reuses.
 ```mermaid
 graph TD
     A["Service: GET /v1/admin/ui/{page}"] --> B[AdminUiPage - title + widgets + actions]
-    B --> C[Dash RFW renderer - inflate to Flutter]
+    B --> C[Dash SDUI renderer - inflate to Flutter]
     C --> D[User interaction]
     D --> E[Form submit / row action]
     E -->|"POST /v1/admin/{resource}"| F[Service handler]
@@ -45,7 +45,7 @@ graph TD
 
 - **Pages** - `AdminUiPage` (title, widget list, header actions) is the
   top-level response of the UI endpoint.
-- **Widgets** - `RemoteWidget` is the tagged enum over the nine node kinds:
+- **Widgets** - `SduiWidget` is the tagged enum over the nine node kinds:
   container, text, data table, form, button, card, chart, native host, row,
   column, spacer.
 - **Responses** - `AdminUiResponse` is the mutation envelope: render a page,
@@ -58,7 +58,7 @@ graph TD
 
 ## 4. Key Traits and Data Structures
 
-- **`RemoteWidget`** - the tree node enum (`serde(tag = "type")`); every
+- **`SduiWidget`** - the tree node enum (`serde(tag = "type")`); every
   variant is a plain serializable struct, so the renderer maps 1:1 to
   Flutter widget constructors.
 - **`WidgetDataTable` / `WidgetDataTableColumn`** - server-side tables:
@@ -77,11 +77,11 @@ graph TD
 
 ## 5. Rationale, Trade-offs, and Alternatives
 
-- **Custom widget enum over raw RFW (Google's Remote Flutter Widgets).**
-  Google's RFW text-format and core widget set do not cover admin
+- **Custom widget enum over raw SDUI (Google's Server-Driven UIs).**
+  Google's SDUI text-format and core widget set do not cover admin
   surfaces (data tables with row actions, typed forms, formatters like
   `iban`/`currency`). A platform-owned vocabulary is larger but maps
-  1:1 to the renderer; raw RFW would need custom template expressions
+  1:1 to the renderer; raw SDUI would need custom template expressions
   everywhere. The trade-off is renderer-side work per widget type - paid
   once in Dash, reused by every service.
 - **Relative endpoints (`/accounts`) resolved under `/v1/admin/`.** Pages
@@ -142,4 +142,4 @@ graph TD
 
 ---
 
-**Architecture & Design:** sentin8:rfw and its underlying concepts were designed by [Hamid Jahanzad](https://www.linkedin.com/in/hamidjahanzad/).
+**Architecture & Design:** sentin8:sdui and its underlying concepts were designed by [Hamid Jahanzad](https://www.linkedin.com/in/hamidjahanzad/).

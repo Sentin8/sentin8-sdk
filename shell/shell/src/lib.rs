@@ -1204,7 +1204,7 @@ pub fn policy_admin_router() -> axum::Router<PolicyAdminState> {
             "/v1/admin/policy-sets/disable",
             post(sentin8_shield::admin::admin_disable_policy_set::<PolicyAdminState>),
         )
-        // ── RFW renderer helpers ──────────────────────────────────────
+        // ── SDUI renderer helpers ──────────────────────────────────────
         .route(
             "/v1/admin/policy-sets",
             post(sentin8_shield::admin::create_policy_set::<PolicyAdminState>),
@@ -1265,11 +1265,11 @@ pub fn mount_policy_admin(
                 .delete(policy_delete_set),
         )
         .route("/v1/admin/policy-sets/{name}/test", post(policy_test_set))
-        // RFW POST-alias row actions (Dash 28.14 - renderer is POST-only).
+        // SDUI POST-alias row actions (Dash 28.14 - renderer is POST-only).
         .route("/v1/admin/policy-sets/enforce", post(policy_mode_enforce))
         .route("/v1/admin/policy-sets/shadow", post(policy_mode_shadow))
         .route("/v1/admin/policy-sets/disable", post(policy_mode_disable))
-        // ── RFW renderer helpers ──────────────────────────────────────
+        // ── SDUI renderer helpers ──────────────────────────────────────
         .route("/v1/admin/policy-sets", post(policy_create_set))
         .route("/v1/admin/policy-sets/{name}/save", post(policy_save_set))
         .route(
@@ -1489,7 +1489,7 @@ fwd!(policy_save_set, sentin8_shield::admin::save_policy_set, (
     params(("name" = String, Path, description = "Policy set name")),
     request_body = sentin8_shield::admin::PutPolicySetBody,
     responses(
-        (status = 201, description = "Policy set saved (alias of PUT; RFW POST-only renderer)", body = sentin8_shield::admin::PolicySetMutated),
+        (status = 201, description = "Policy set saved (alias of PUT; SDUI POST-only renderer)", body = sentin8_shield::admin::PolicySetMutated),
         (status = 403, description = "Caller lacks the admin scope"),
     ),
     security(("sentin8:admin" = [])),

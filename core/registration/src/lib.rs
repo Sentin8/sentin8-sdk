@@ -66,7 +66,7 @@ pub struct AdminUiPage {
     pub route: &'static str,
     /// Sidebar label.
     pub label: &'static str,
-    /// RFW definition endpoint (`GET /v1/admin/ui/{page}`).
+    /// SDUI definition endpoint (`GET /v1/admin/ui/{page}`).
     pub ui_endpoint: &'static str,
     /// Data endpoint the page reads (POST alias for update/delete).
     pub data_endpoint: &'static str,
@@ -75,7 +75,7 @@ pub struct AdminUiPage {
 }
 
 /// The service's admin UI definition - consumed by Sentin8:Dash to build the
-/// dynamic sidebar (RFW rendering host; `architecture-principles.md` §4.15).
+/// dynamic sidebar (SDUI rendering host; `architecture-principles.md` §4.15).
 #[derive(Debug, Serialize)]
 pub struct AdminUi {
     /// Sidebar section label.
@@ -338,6 +338,111 @@ pub struct ServiceActionEntry {
     pub scope: &'static str,
 }
 
+/// Expand an action endpoint template against caller-supplied path
+/// parameters.
+///
+/// A declared `endpoint` may name path parameters with braces
+/// (`/v1/cases/{id}/conclude`), exactly like the route it targets. Every
+/// consumer that turns a `service_actions` row into a URL (the BFF's
+/// `/bff/action/{action}` proxy and Sentin8:AI's `http_action` tool
+/// dispatch) MUST run this first: a template sent verbatim is not a valid
+/// path segment, so the owning service answers with a route-miss instead
+/// of running the action.
+///
+/// # Semantics
+///
+/// - `{name}` is replaced by the string form of `params[name]`.
+/// - A placeholder with no matching param is an error, not a silent empty
+///   string. Dropping it would yield `/v1/cases//conclude` and an
+///   ambiguous route match - the action would appear to work while
+///   addressing something the caller never named.
+/// - Values are percent-encoded for the path segment set, so an id
+///   containing `/`, `?`, or `#` cannot restructure the URL.
+/// - A param the template does not mention is ignored (callers routinely
+///   pass the full argument object).
+/// - An endpoint with no placeholders is returned unchanged.
+///
+/// # Errors
+/// The missing parameter names, comma-joined, for a caller that wants to
+/// report which input it needs.
+pub fn expand_endpoint(
+    endpoint: &str,
+    params: &serde_json::Map<String, Value>,
+) -> Result<String, String> {
+    let mut out = String::with_capacity(endpoint.len());
+    let mut rest = endpoint;
+    let mut missing: Vec<&str> = Vec::new();
+    while let Some(open) = rest.find('{') {
+        out.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        let Some(close) = after.find('}') else {
+            // Unbalanced brace: keep it literal rather than mangling the path.
+            out.push_str(&rest[open..]);
+            return Ok(out);
+        };
+        let name = &after[..close];
+        match params.get(name) {
+            Some(v) => out.push_str(&encode_segment(&value_as_str(v))),
+            None => missing.push(name),
+        }
+        rest = &after[close + 1..];
+    }
+    out.push_str(rest);
+    if missing.is_empty() {
+        Ok(out)
+    } else {
+        missing.sort_unstable();
+        missing.dedup();
+        Err(missing.join(", "))
+    }
+}
+
+/// The string form of a JSON scalar for path interpolation. Objects and
+/// arrays have no meaningful segment representation, so they degrade to
+/// JSON text rather than to nothing.
+fn value_as_str(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// Percent-encode a value for use inside ONE path segment (RFC 3986
+/// `pchar` plus `/` excluded). Unreserved characters pass through so ids
+/// stay readable in logs.
+fn encode_segment(v: &str) -> String {
+    let mut out = String::with_capacity(v.len());
+    for b in v.bytes() {
+        let keep = b.is_ascii_alphanumeric()
+            || matches!(
+                b,
+                b'-' | b'.'
+                    | b'_'
+                    | b'~'
+                    | b'!'
+                    | b'$'
+                    | b'&'
+                    | b'\''
+                    | b'('
+                    | b')'
+                    | b'*'
+                    | b'+'
+                    | b','
+                    | b';'
+                    | b'='
+                    | b':'
+                    | b'@'
+            );
+        if keep {
+            out.push(b as char);
+        } else {
+            out.push('%');
+            out.push_str(&format!("{b:02X}"));
+        }
+    }
+    out
+}
+
 /// An M2M workload DCR scope grant (`--section=m2m_grants`). One row per
 /// workload the service registers with Sentin8:Auth via DCR (RFC 7591):
 /// its own identity, the Shield hot-reload consumer (`{service_type}-policy`),
@@ -465,7 +570,7 @@ pub fn print_registration(
     openapi: fn() -> Value,
 ) -> anyhow::Result<()> {
     // The utoipa dump for the `openapi`/`all` sections walks the full typed
-    // schema graph (deep RFW widget trees); that recursion exceeds the
+    // schema graph (deep SDUI widget trees); that recursion exceeds the
     // default main-thread stack, so the spec generation alone runs on a
     // dedicated large-stack thread. `openapi` is a plain fn pointer (+Send).
     let openapi_json = |spec: fn() -> Value| -> anyhow::Result<Value> {
@@ -615,5 +720,73 @@ mod tests {
     fn unknown_section_bails() {
         let out = print_registration(Some("nope".into()), &sample(), || Value::Null);
         assert!(out.is_err());
+    }
+
+    fn params(pairs: &[(&str, Value)]) -> serde_json::Map<String, Value> {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), v.clone()))
+            .collect()
+    }
+
+    #[test]
+    fn expand_endpoint_substitutes_a_path_parameter() {
+        let p = params(&[("id", Value::String("a1b2".into()))]);
+        assert_eq!(
+            expand_endpoint("/v1/cases/{id}/conclude", &p).unwrap(),
+            "/v1/cases/a1b2/conclude"
+        );
+    }
+
+    #[test]
+    fn expand_endpoint_leaves_a_literal_endpoint_alone() {
+        assert_eq!(
+            expand_endpoint("/v1/trial-balance", &params(&[])).unwrap(),
+            "/v1/trial-balance"
+        );
+    }
+
+    #[test]
+    fn expand_endpoint_reports_every_missing_parameter() {
+        let err = expand_endpoint("/v1/{a}/x/{b}", &params(&[])).unwrap_err();
+        assert_eq!(err, "a, b");
+    }
+
+    #[test]
+    fn expand_endpoint_encodes_segment_breakers() {
+        // A value containing `/`, `?`, or a space must not restructure the URL
+        // into a different path or inject a query string.
+        let p = params(&[("id", Value::String("a/b?c d".into()))]);
+        assert_eq!(
+            expand_endpoint("/v1/cases/{id}", &p).unwrap(),
+            "/v1/cases/a%2Fb%3Fc%20d"
+        );
+    }
+
+    #[test]
+    fn expand_endpoint_ignores_extra_params() {
+        let p = params(&[
+            ("id", Value::String("x".into())),
+            ("report_kind", Value::String("str".into())),
+        ]);
+        assert_eq!(
+            expand_endpoint("/v1/cases/{id}/conclude", &p).unwrap(),
+            "/v1/cases/x/conclude"
+        );
+    }
+
+    #[test]
+    fn expand_endpoint_renders_non_string_scalars() {
+        let p = params(&[("n", Value::from(42))]);
+        assert_eq!(expand_endpoint("/v1/x/{n}", &p).unwrap(), "/v1/x/42");
+    }
+
+    #[test]
+    fn expand_endpoint_keeps_an_unbalanced_brace_literal() {
+        // A malformed template must not panic or truncate the path.
+        assert_eq!(
+            expand_endpoint("/v1/x/{id", &params(&[])).unwrap(),
+            "/v1/x/{id"
+        );
     }
 }

@@ -85,7 +85,7 @@ graph TD
 - **`M2mGrant`** - DCR workload scope grants (the service's own identity,
   the `-policy` Shield-reload consumer, the stat emitter), upserted into
   `auth.m2m_scope_grants` so the fail-closed DCR gate admits registration.
-- **`AdminUi` / `AdminUiPage`** - RFW admin-UI declarations consumed by the
+- **`AdminUi` / `AdminUiPage`** - SDUI admin-UI declarations consumed by the
   Dash renderer (Material Icons code points, POST-alias data endpoints).
 - **`AdminScope`** - untagged enum preserving both output shapes: platform
   tuple pairs and vertical typed objects.

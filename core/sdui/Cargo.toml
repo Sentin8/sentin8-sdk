@@ -4,13 +4,13 @@
 # SPDX-License-Identifier: Apache-2.0
 
 [package]
-name = "sentin8-rfw"
+name = "sentin8-sdui"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-version = "1.0.0"
-description = "Remote Flutter Widget (RFW) types for service-owned admin UI"
+version = "1.0.1"
+description = "Server-Driven UI (SDUI) types for service-owned admin UI"
 
 [dependencies]
 serde = { workspace = true }
