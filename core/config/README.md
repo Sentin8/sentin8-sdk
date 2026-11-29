@@ -122,7 +122,7 @@ Components:
   context-carrying transaction reuse the connection (RLS on
   `sys.vertical_services` + idle-in-transaction pool exhaustion are both
   addressed by the caller-managed-transaction pattern).
-- **Pool cap of 3 (`pg_pool`).** ~20 services × several instances each
+- **Pool cap of 3 (`pg_pool`).** Every service runs several instances,
   would exhaust PostgreSQL's connection limit with default pools; a fleet
   cap keeps steady state well under the limit. Overridable per deployment
   via `SENTIN8_PG_POOL_MAX`.

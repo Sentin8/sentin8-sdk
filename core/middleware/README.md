@@ -21,7 +21,7 @@ fleet.
   end-to-end and a tenant context extracted from TLS-injected headers -
   per-service implementations would drift and break log/audit correlation.
 - **One observability stack.** Structured logs, metrics, and traces must be
-  identical in shape across ~20 services so aggregation tooling works once.
+  identical in shape across services so aggregation tooling works once.
 - **Safe defaults.** Recovery, rate limiting, CORS, and CSP are
   security/correctness surfaces; centralizing them prevents a service from
   shipping without them or with divergent semantics.

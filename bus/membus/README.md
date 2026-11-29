@@ -93,7 +93,7 @@ Delivery classes:
 - **Library, not a service.** A broker service would add one HTTP hop and a
   serialization boundary on the hottest path in the platform. The trade-off
   is that every consumer links the crate and speaks Valkey RESP directly -
-  accepted because the target adopters are Rust services already using the
+  accepted because the target adopters are platform services already using the
   shared shell.
 - **Blocking reads on dedicated connections (structural invariant).**
   Blocking subscribers NEVER share the multiplexed command connection.

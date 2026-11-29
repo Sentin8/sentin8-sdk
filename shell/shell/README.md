@@ -8,7 +8,7 @@
 ## 1. Summary
 
 `sentin8-shell` is the canonical boot sequence and shared runtime state for
-every Rust service on the platform - platform services and all verticals.
+every service on the platform - platform services and all verticals.
 It owns the normative startup order (self-registration → PQ crypto →
 config → capped DB pool → PostgreSQL gate → state → router → in-process
 PQ-TLS), exposes the service state (`ServiceCore`), boots the Shield policy
@@ -18,7 +18,7 @@ error constructors) so all services follow the same authorization pipeline.
 
 ## 2. Motivation
 
-- **One boot contract.** ~20 services must start in a deterministic order
+- **One boot contract.** Services must start in a deterministic order
   with identical security steps (crypto provider before any TLS, PostgreSQL
   18 gate, capped pools). Per-service `main` functions would drift and
   silently skip steps.
