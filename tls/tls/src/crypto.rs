@@ -177,6 +177,54 @@ pub fn install_platform_provider() {
     let _ = provider.install_default();
 }
 
+/// Install the CLIENT-side provider: the superset offer, no env dependency.
+///
+/// A client (the CLI, operator tooling) dials a fleet it did not start in,
+/// so it cannot know - and must not be configured with - which
+/// `SENTIN8_TLS_PQ_MODE` that fleet runs. [`install_platform_provider`]
+/// is SERVER-shaped and mode-keyed, and its unset default is `exclusive`
+/// (ML-KEM only): a client that installed it without the environment
+/// offered key exchange a `classical` fleet cannot accept, and every
+/// handshake failed with `alert 40 (handshake_failure)` while
+/// `openssl s_client` (which offers everything) reached the same host
+/// instantly (TLSCLI-1).
+///
+/// This installer offers the SUPERSET: X25519MLKEM768 first (negotiated
+/// whenever the server is `exclusive` or `hybrid`), with every classical
+/// group retained as fallback (required for a `classical` fleet). The
+/// FAPI cipher profile and the PQ verification graft apply exactly as in
+/// the platform provider, so a PQ-signed chain verifies wherever the
+/// client reaches it and an untrusted anchor still fails closed. No
+/// environment variable participates: the ordering IS the capability.
+///
+/// Services keep [`install_platform_provider`]: a service runs inside the
+/// fleet, reads the mode from its environment, and its own listener must
+/// match that posture.
+pub fn install_client_provider() {
+    let base = rustls_graviola::default_provider();
+    let base = cipher_profile(base);
+    let base = CryptoProvider {
+        signature_verification_algorithms: crate::pq_verify::merge_pq_verify_algs(
+            base.signature_verification_algorithms,
+        ),
+        key_provider: Box::leak(Box::new(crate::pq_sign::PqKeyProvider::wrap(
+            base.key_provider,
+        ))),
+        ..base
+    };
+    // ML-KEM sits FIRST (rustls negotiates in list order) so a PQ server
+    // agrees on it; the classical groups behind it are what let the same
+    // client talk to a `classical` fleet.
+    let mut kx_groups = vec![X25519MLKEM768];
+    for group in rustls_graviola::kx::ALL_KX_GROUPS {
+        if group.name() != rustls::NamedGroup::X25519MLKEM768 {
+            kx_groups.push(*group);
+        }
+    }
+    let provider = CryptoProvider { kx_groups, ..base };
+    let _ = provider.install_default();
+}
+
 #[cfg(test)]
 mod classical_tests {
     use super::*;
