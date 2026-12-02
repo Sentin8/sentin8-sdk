@@ -1,7 +1,6 @@
 # Design Doc: sentin8-tls (Per-Service TLS Termination Library)
 
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](../../../LICENSE)
-[![Built with Rust](https://img.shields.io/badge/Built%20with-Rust-orange.svg)](https://www.rust-lang.org/)
 [![Docs](https://img.shields.io/badge/docs-read-3aa757.svg)](https://sentin8.dev/docs/sdk/facade)
 [![Website](https://img.shields.io/badge/website-sentin8.dev-1a73e8.svg)](https://sentin8.dev/docs/sdk/facade)
 
@@ -84,13 +83,28 @@ Components:
   (`serve`), optional-mTLS (`bind_with_client_auth`), and
   STARTTLS/implicit-TLS for non-HTTP protocols (`tcp.rs`).
 - **Crypto provider** (`crypto.rs`) - rustls provider built on Graviola
-  (pure-Rust, ML-KEM-768 capable), keyed off `SENTIN8_TLS_PQ_MODE`:
+  (memory-safe, ML-KEM-768 capable), keyed off `SENTIN8_TLS_PQ_MODE`:
 
   | Mode         | Key exchange               | TLS versions | Use case                    |
   |--------------|----------------------------|--------------|-----------------------------|
   | `exclusive`  | X25519MLKEM768 only        | TLS 1.3      | **Default** - full PQ       |
   | `hybrid`     | X25519MLKEM768 + classical | TLS 1.3      | PQ-preferred, legacy clients|
   | `classical`  | X25519, P-256, P-384       | TLS 1.2+1.3  | Emergency rollback          |
+
+  **Two installers, two postures.** `install_platform_provider()` is
+  SERVER-shaped and mode-keyed: it matches the fleet it runs inside, and a
+  service process always has the mode from its environment. It is the
+  WRONG choice for a client that dials a fleet it did not start in -
+  `config::pq_mode()` falls back to `exclusive` when the variable is
+  unset, so a CLI with no environment offered ML-KEM-only key exchange
+  against a `classical` fleet and every handshake failed with
+  `alert 40 (handshake_failure)` while `openssl s_client` (which offers
+  everything) reached the same host instantly. `install_client_provider()`
+  is CLIENT-shaped and env-free: it offers the SUPERSET (X25519MLKEM768
+  first, every classical group behind it), so the same binary negotiates
+  with a fleet in any mode. The PQ verification graft is present in both,
+  so a PQ-signed chain verifies wherever it is trusted; an untrusted
+  anchor still fails closed.
 
 ## 4. Key Traits and Data Structures
 
@@ -119,10 +133,10 @@ Components:
   the CA chain, the `{leaf}-tls` client pair, and the PQ-aware provider.
 - **`MlDsa65SigningKey` / `PqKeyProvider`** (`pq_sign.rs`, PQCA-2) - ML-DSA-65
   handshake signing: the wrapper probes a PKCS#8 blob for the ML-DSA-65
-  OID and resolves it to the pure-Rust signer; classical keys fall through
+  OID and resolves it to the in-process signer; classical keys fall through
   to the wrapped (graviola) provider unchanged.
 - **`MlDsa65Verify` / `SlhDsaSha2_128sVerify`** (`pq_verify.rs`, PQCLIENT-1) -
-  the pure-Rust ML-DSA-65 / SLH-DSA-SHA2-128s `SignatureVerificationAlgorithm`
+  the in-process ML-DSA-65 / SLH-DSA-SHA2-128s `SignatureVerificationAlgorithm`
   impls. Graviola ships classical verification only; these extend its
   `WebPkiSupportedAlgorithms` (the `sentin8_pq_provider()` assembly merges
   them + the `SignatureScheme::ML_DSA_65` mapping) so the entire
