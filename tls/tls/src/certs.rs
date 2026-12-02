@@ -166,6 +166,27 @@ impl ResolvesServerCert for WildcardCertResolver {
             return Some(key.clone());
         }
 
+        // 1b. The persisted leaf cache is SHARED by every service in the
+        // fleet (one directory per pq-mode/env), but each process loaded it
+        // once at boot. So a certificate minted by ANOTHER service - the MTA
+        // warming the tenant's mail host, or a sibling instance of this one -
+        // was invisible here until a restart, and this process re-ran the
+        // whole Acme fetch (and its 30 s backoff) for a leaf already on disk.
+        // Re-read just this hostname's pair on a miss; the scan is two file
+        // reads, far cheaper than a mint, and the boot scan's cap still bounds
+        // memory because `add_cert` inserts into the same capped map.
+        if let Some((cert_pem, key_pem)) = crate::cert_cache::read_leaf(sni) {
+            if self.add_cert(sni, &cert_pem, &key_pem).is_ok() {
+                tracing::info!(
+                    hostname = %sni,
+                    "sentin8-tls: adopted cert from the shared leaf cache"
+                );
+                if let Some(key) = self.exact.read().get(sni) {
+                    return Some(key.clone());
+                }
+            }
+        }
+
         // 2. Wildcard match: strip the first label and check the parent domain.
         let parts: Vec<&str> = sni.split('.').collect();
         if parts.len() >= 2 {

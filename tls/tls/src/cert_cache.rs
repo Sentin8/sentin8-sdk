@@ -83,6 +83,27 @@ pub fn tls_cert_cache_platform_dir() -> PathBuf {
         .unwrap_or_else(|| base.join("platform"))
 }
 
+/// Read one hostname's cached leaf pair, if it is on disk under either the
+/// active environment's dir or the shared platform dir.
+///
+/// The cache is a FLEET-wide directory: every process of every service reads
+/// the same `{secrets}/tls-certs/{pq_mode}/{env}` tree. Loading it once at
+/// boot therefore means a leaf minted by a SIBLING process is invisible until
+/// a restart, and the resolver re-runs the whole Acme fetch (plus its backoff)
+/// for a certificate it already has. This reads exactly one pair, so a resolve
+/// miss costs two file reads rather than a mint.
+pub fn read_leaf(hostname: &str) -> Option<(Vec<u8>, Vec<u8>)> {
+    let safe = cache_file_stem(hostname);
+    for dir in [tls_cert_cache_dir(), tls_cert_cache_platform_dir()] {
+        let cert = dir.join(format!("{safe}.crt"));
+        let key = dir.join(format!("{safe}.key"));
+        if let (Ok(c), Ok(k)) = (std::fs::read(&cert), std::fs::read(&key)) {
+            return Some((c, k));
+        }
+    }
+    None
+}
+
 /// Persist a minted leaf pair under the cache dir (0700/0600).
 ///
 /// Best-effort by design: a read-only or missing cache dir NEVER fails the
