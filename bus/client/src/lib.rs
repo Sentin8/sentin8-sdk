@@ -323,11 +323,37 @@ impl BusClient {
         message_id: &str,
         retry_after_secs: Option<u64>,
     ) -> Result<(), BusError> {
+        self.nack_env(
+            stream_family,
+            consumer_group,
+            message_id,
+            retry_after_secs,
+            None,
+        )
+        .await
+    }
+
+    /// Negative-acknowledge a message delivered from a DECLARED tenant stream
+    /// (the consume env contract, nack twin of [`Self::ack_env`]).
+    ///
+    /// The nack MUST name the same stream the delivery came from. Without it
+    /// the bus nacks the CALLER'S token env stream instead, the tenant stream's
+    /// entry is never settled, and the 60s XAUTOCLAIM sweep redelivers it
+    /// forever - the consumer appears connected and makes no progress.
+    pub async fn nack_env(
+        &self,
+        stream_family: &str,
+        consumer_group: &str,
+        message_id: &str,
+        retry_after_secs: Option<u64>,
+        env_id: Option<uuid::Uuid>,
+    ) -> Result<(), BusError> {
         let body = serde_json::json!({
             "stream_family": stream_family,
             "consumer_group": consumer_group,
             "message_id": message_id,
             "retry_after_secs": retry_after_secs,
+            "env_id": env_id,
         });
         let resp = self
             .http
