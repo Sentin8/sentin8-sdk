@@ -10,11 +10,16 @@
 
 ### 1.1 What the SDK repo owns
 
-- **24 shared-plane crates** (SDD §2.1): core ×10 (errors, crypto, config,
+- **25 shared-plane crates** (SDD §2.1): core ×10 (errors, crypto, config,
   build-info, idempotency, registration, sdui, openapi, middleware,
-  service-discovery), identity ×4 (jwt, fapi, m2m, auth-client), tls ×2
-  (tls, tls-contracts), bus ×4 (bus-contracts, bus-client, membus, outbox),
-  shield ×1, shell ×2 (shell, audit), facade ×1 (`sentin8`).
+  service-discovery), identity ×5 (jwt, fapi, m2m, auth-client, secrets),
+  tls ×2 (tls, tls-contracts), bus ×4 (bus-contracts, bus-client, membus,
+  outbox), shield ×1, shell ×2 (shell, audit), facade ×1 (`sentin8`).
+- **The secret reference model and resolvers** (`identity/secrets`,
+  reached as `sentin8::auth::secrets`): a service stores a reference
+  (`secrets://<name>`) and resolves the value only at the moment of use,
+  presenting its workload identity from this same plane. A value is never
+  held in a repository artifact or a plain environment setting.
 - **The telemetry helper** - shield's `stat_emit` module generalized to
   the shared `stat.telemetry` MemBus publish path used by shield
   (policy decisions + shared metric emission) and by services emitting
@@ -70,6 +75,7 @@ graph TD
         fapi
         auth_client[auth-client]
         m2m
+        secrets
     end
     subgraph L3["L3 tls/bus"]
         tls

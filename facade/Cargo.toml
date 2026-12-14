@@ -34,6 +34,7 @@ sentin8-idempotency = { workspace = true }
 sentin8-jwt = { workspace = true }
 sentin8-m2m = { workspace = true }
 sentin8-workload-registry = { workspace = true }
+sentin8-secrets = { workspace = true }
 sentin8-membus = { workspace = true }
 sentin8-middleware = { workspace = true }
 sentin8-openapi = { workspace = true }

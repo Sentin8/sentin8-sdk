@@ -71,6 +71,10 @@ pub mod auth {
     pub use sentin8_fapiclient as fapi;
     pub use sentin8_jwt as jwt;
     pub use sentin8_m2m as m2m;
+    /// Secret references and their resolvers. A service stores a reference
+    /// and resolves the value at use, authenticated by its workload
+    /// identity from this same plane - no bearer token is involved.
+    pub use sentin8_secrets as secrets;
     pub use sentin8_workload_registry as workload_registry;
 }
 
