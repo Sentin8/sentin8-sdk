@@ -100,7 +100,11 @@ impl SecretsClient {
     /// are crates that need to persist credential material by reference
     /// instead of touching the owner's tables.
     pub async fn put(&self, name: &str, value: &str, description: &str) -> Result<(), SecretError> {
-        let url = format!("{}/v1/secrets/{}", self.base_url, name);
+        let url = format!(
+            "{}/v1/secrets/{}",
+            self.base_url,
+            encode_path_name(name)
+        );
         let resp = self
             .http
             .put(&url)
@@ -115,5 +119,51 @@ impl SecretsClient {
             )));
         }
         Ok(())
+    }
+}
+
+/// Encode a secret NAME for one path segment.
+///
+/// A secret name may contain `/` (`bank8/payments/card_pan_key`), and the
+/// service's route captures a single segment, `/v1/secrets/{name}`. Sent
+/// raw, a slashed name spans two segments and the route answers NOT FOUND.
+/// The separator is encoded as `%2F`, so the route captures one segment and
+/// the service decodes it back to the slashed name. This is the convention
+/// the CLI already uses for the same routes. A space is encoded for the
+/// same reason: a name is data and never a path.
+fn encode_path_name(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for c in name.chars() {
+        match c {
+            '/' => out.push_str("%2F"),
+            ' ' => out.push_str("%20"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::encode_path_name;
+
+    #[test]
+    fn a_slashed_name_stays_one_path_segment() {
+        assert_eq!(
+            encode_path_name("bank8/payments/card_pan_key"),
+            "bank8%2Fpayments%2Fcard_pan_key"
+        );
+        // The encoded form contains no separator the router could split on.
+        assert!(!encode_path_name("bank8/payments/card_pan_key").contains('/'));
+    }
+
+    #[test]
+    fn a_plain_name_is_left_as_it_is() {
+        assert_eq!(encode_path_name("stripe_api-key.1"), "stripe_api-key.1");
+    }
+
+    #[test]
+    fn a_space_is_encoded_so_a_name_is_never_a_path() {
+        assert_eq!(encode_path_name("a b"), "a%20b");
     }
 }
