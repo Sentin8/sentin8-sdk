@@ -123,44 +123,48 @@ struct CachedJwks {
 
 /// Is `iss` a trusted issuer for a client configured with `platform_issuer`?
 ///
-/// Two forms are accepted:
+/// Auth is the single issuer, and it mints `iss` as the TENANT'S OWN auth
+/// host: `https://auth.{env-domain}`. The env domain is OPAQUE - an
+/// environment may live on the platform domain (`prod.ibank.local.sentin8.dev`),
+/// on a run-scoped org domain, or on a customer's own custom domain
+/// (`demo.loon8.com`). Nothing about the host's shape says which, so the
+/// check NEVER parses it and NEVER couples it to the platform TLD.
 ///
-/// 1. the configured issuer itself - staff and CLI tokens carry it;
-/// 2. the TENANT form of the same domain: `https://auth.{env}.{org}.{domain}`
-///    where `{domain}` is taken from the platform issuer's
-///    `auth.ops.sys.{domain}`. Customer tokens minted for an app instance
-///    carry their own tenant Auth host as `iss`, and the env/org labels are
-///    run-scoped so they cannot be enumerated up front.
+/// Accepted:
 ///
-/// The signature is verified BEFORE this runs, so this function only decides
-/// whether an already-authentic token was issued by an Auth host the caller
-/// trusts. Anchoring the tenant form to the configured domain keeps a foreign
-/// issuer from qualifying.
+/// 1. the configured platform issuer itself - staff and CLI tokens;
+/// 2. `https://auth.{env-domain}` - the tenant form, for any env domain.
+///
+/// The SIGNATURE is the trust anchor. It is verified against the platform
+/// JWKS BEFORE this runs, because Auth is the single signer for every
+/// tenant, and a public key can only verify what Auth's private key signed.
+/// So this function is a sanity gate on the `iss` FORM, never a second
+/// authority check, and it must not be domain-coupled to the platform TLD
+/// (auth DESIGN.md, "Tenant-aware issuer on every token mint").
 fn issuer_is_trusted(iss: &str, platform_issuer: &str) -> bool {
     if iss == platform_issuer {
         return true;
     }
-    // Derive the root domain from the platform issuer:
-    // `https://auth.ops.sys.local.sentin8.dev` -> `local.sentin8.dev`.
-    let Some(platform_host) = platform_issuer
-        .strip_prefix("https://")
-        .or_else(|| platform_issuer.strip_prefix("http://"))
-    else {
+    // The tenant form: `https://auth.<env-domain>`, where the env domain may
+    // be any opaque host - platform TLD, run-scoped org, or a customer's own
+    // domain. The env domain must carry at least one label and the host must
+    // be exactly `auth.` + that domain. HTTPS only: an issuer is a TLS origin.
+    let Some(host) = iss.strip_prefix("https://") else {
         return false;
     };
-    // Strip the platform host prefix `auth.ops.sys.` to reach the domain.
-    let domain = platform_host
-        .strip_prefix("auth.ops.sys.")
-        .or_else(|| platform_host.strip_prefix("auth."))
-        .unwrap_or(platform_host);
-    // The tenant form: https://auth.{env}.{org}.{domain}. At least one label
-    // must exist on each side of the domain for the host to be tenant-shaped.
-    iss.starts_with("https://auth.")
-        && iss.ends_with(&format!(".{domain}"))
-        // Reject the degenerate `https://auth.{domain}` (no tenant labels) -
-        // that is not the platform issuer and not a tenant form.
-        && iss.len() > format!("https://auth.{domain}").len()
-        && !iss.contains(&format!("//auth.ops.sys.{domain}"))
+    // No path, query or fragment on an origin.
+    if host.is_empty() || host.contains('/') || host.contains('?') || host.contains('#') {
+        return false;
+    }
+    let Some(env_domain) = host.strip_prefix("auth.") else {
+        return false;
+    };
+    // At least one label, no port, no userinfo, and a dot-separated name.
+    !env_domain.is_empty()
+        && !env_domain.starts_with('.')
+        && !env_domain.contains(':')
+        && !env_domain.contains('@')
+        && env_domain.contains('.')
 }
 
 impl Client {
@@ -1795,6 +1799,65 @@ pub struct SendInvitationRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The platform issuer every test anchors on.
+    const PLATFORM: &str = "https://auth.ops.sys.local.sentin8.dev";
+
+    /// Every tenant issuer form must be admitted, whatever domain the
+    /// environment lives on. The env domain is OPAQUE: a platform-TLD env, a
+    /// run-scoped org env, and a customer's own custom domain are all legal
+    /// and none is structurally distinguishable from the others.
+    #[test]
+    fn tenant_issuer_is_accepted_on_any_domain() {
+        for iss in [
+            PLATFORM,
+            // platform-TLD tenant
+            "https://auth.prod.ibank15639523.local.sentin8.dev",
+            // run-scoped org on the platform TLD
+            "https://auth.demo.loon8.local.sentin8.dev",
+            // CUSTOMER OWN DOMAIN - the case a platform-TLD anchor rejected
+            "https://auth.demo.loon8.com",
+            "https://auth.staff.loon8.com",
+            "https://auth.prod.bank.example.co.uk",
+            // single-label env domain is still a valid tenant host
+            "https://auth.loon8.com",
+        ] {
+            assert!(
+                issuer_is_trusted(iss, PLATFORM),
+                "tenant issuer {iss} must be trusted"
+            );
+        }
+    }
+
+    /// The `iss` form is a sanity gate only: anything that is not the
+    /// platform issuer and not `https://auth.<env-domain>` is refused.
+    #[test]
+    fn non_tenant_issuer_is_rejected() {
+        for iss in [
+            "https://evil.example.com",
+            // wrong service label
+            "https://token.demo.loon8.com",
+            // no env domain
+            "https://auth.",
+            "https://auth",
+            // not https
+            "http://auth.demo.loon8.com",
+            // a path/query/fragment on an origin
+            "https://auth.demo.loon8.com/path",
+            "https://auth.demo.loon8.com?x=1",
+            "https://auth.demo.loon8.com#f",
+            // userinfo and port are not part of an issuer origin
+            "https://user@auth.demo.loon8.com",
+            "https://auth.demo.loon8.com:8443",
+            // empty
+            "",
+        ] {
+            assert!(
+                !issuer_is_trusted(iss, PLATFORM),
+                "issuer {iss} must be refused"
+            );
+        }
+    }
 
     /// Install the Graviola PQ crypto provider once - reqwest panics with
     /// "No provider set" when a client is built without one.
