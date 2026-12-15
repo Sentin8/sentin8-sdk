@@ -301,12 +301,21 @@ pub struct ScheduleDecl {
     /// IANA zone the expression's wall-clock fields match (`UTC` keeps
     /// the default behavior).
     pub timezone: &'static str,
-    /// The service's own endpoint cron proxy-calls on fire - a JSON
-    /// object literal as a string (`{"internalPath": "…"}`); the CLI
-    /// resolves `baseUrl` from the platform domain at enroll time and
-    /// parses this fragment into cron's `target_config`. A string (not
-    /// `serde_json::Value`) so the declaration is a compile-time
-    /// `const` like every other registration slice.
+    /// Where cron proxy-calls this service on fire - a JSON object literal
+    /// as a string (`{"internalPath": "…"}`); the CLI resolves `baseUrl` from
+    /// the platform domain at enroll time and parses this fragment into
+    /// cron's `target_config`. A string (not `serde_json::Value`) so the
+    /// declaration is a compile-time `const` like every other registration
+    /// slice.
+    ///
+    /// **`internalPath` is the PREFIX cron appends `/schedules/run` to, not
+    /// the full route.** Cron posts to `{baseUrl}{internalPath}/schedules/run`
+    /// with a body of `{schedule_id, schedule_type, env_id, correlation_id,
+    /// idempotency_key}`; `target_config` itself is never sent. So a service
+    /// that serves `POST /v1/internal/schedules/run` declares
+    /// `{"internalPath": "/v1/internal"}` - declaring the full route here
+    /// doubles the suffix and the fire lands on a 404. The service's handler
+    /// dispatches on the `schedule_type` in the body to its own sweep.
     pub target_config: &'static str,
     /// Mechanical retry cap before the schedule lands in cron's DLQ.
     pub max_retries: u32,
@@ -464,6 +473,56 @@ pub struct M2mGrant {
     pub scopes: &'static [&'static str],
 }
 
+/// The suffix cron appends to a schedule's `internalPath`.
+///
+/// Cron posts to `{baseUrl}{internalPath}/schedules/run`. A declaration
+/// whose `internalPath` already ends with that suffix - or names a route that
+/// cron will never call - is the one mistake that makes every fire of the
+/// schedule land on a 404 while looking correctly declared, so it is
+/// refused here, at the one place every service's declaration passes through.
+pub const CRON_RUN_SUFFIX: &str = "/schedules/run";
+
+/// Reject a schedule declaration that cron cannot call as written.
+///
+/// Returns the schedules unchanged when every one declares a bare prefix.
+/// Fails with a message naming the schedule and the path it declared, so the
+/// fix is a one-line edit at the declaration rather than a debugging session
+/// in cron's job table.
+pub fn check_schedules(
+    schedules: &[ScheduleDecl],
+) -> anyhow::Result<&[ScheduleDecl]> {
+    for schedule in schedules {
+        let fragment: serde_json::Value = serde_json::from_str(schedule.target_config)
+            .map_err(|e| {
+                anyhow::anyhow!(
+                    "schedule `{}` declares a target_config that is not JSON: {e}",
+                    schedule.schedule_type
+                )
+            })?;
+        let Some(path) = fragment.get("internalPath").and_then(|v| v.as_str()) else {
+            // Absent is legal: cron defaults the prefix to `/v1/internal`.
+            continue;
+        };
+        if path.ends_with(CRON_RUN_SUFFIX) {
+            anyhow::bail!(
+                "schedule `{}` declares internalPath `{path}`, but cron appends \
+                 `{CRON_RUN_SUFFIX}` itself and would post to `{path}{CRON_RUN_SUFFIX}`. \
+                 Declare the prefix instead: strip `{CRON_RUN_SUFFIX}`.",
+                schedule.schedule_type
+            );
+        }
+        if path.trim_end_matches('/').ends_with("/trigger") {
+            anyhow::bail!(
+                "schedule `{}` declares internalPath `{path}`, but cron posts to \
+                 `{{internalPath}}{CRON_RUN_SUFFIX}` and never to a `/trigger` route. \
+                 Serve `POST {path}{CRON_RUN_SUFFIX}` and declare `{path}`.",
+                schedule.schedule_type
+            );
+        }
+    }
+    Ok(schedules)
+}
+
 /// The full registration object - the `--print-registration` (no section)
 /// output. Services construct this with their own data; the shared
 /// [`print_registration`] helper handles section dispatch + JSON emission.
@@ -607,7 +666,7 @@ pub fn print_registration(
         Some("policies") => serde_json::to_value(reg.policies)?,
         Some("relations") => serde_json::to_value(reg.relations)?,
         Some("event_triggers") => serde_json::to_value(reg.event_triggers)?,
-        Some("schedules") => serde_json::to_value(reg.schedules)?,
+        Some("schedules") => serde_json::to_value(check_schedules(reg.schedules)?)?,
         Some("audit_findings") => serde_json::to_value(reg.audit_findings.unwrap_or(&[]))?,
         Some("service_actions") => serde_json::to_value(reg.service_actions.unwrap_or(&[]))?,
         Some("m2m_grants") => serde_json::to_value(reg.m2m_grants.unwrap_or(&[]))?,
@@ -788,5 +847,64 @@ mod tests {
             expand_endpoint("/v1/x/{id", &params(&[])).unwrap(),
             "/v1/x/{id"
         );
+    }
+
+    // Cron internalPath guard ------------------------------------
+
+    fn schedule(internal_path: &'static str) -> ScheduleDecl {
+        ScheduleDecl {
+            schedule_type: "test_schedule",
+            cron_expression: "0 3 * * *",
+            timezone: "UTC",
+            target_config: internal_path,
+            max_retries: 3,
+        }
+    }
+
+    /// The form every correctly-firing service in the tree declares.
+    #[test]
+    fn a_bare_prefix_is_the_correct_declaration() {
+        assert!(check_schedules(&[schedule(r#"{"internalPath": "/v1/internal"}"#)]).is_ok());
+    }
+
+    /// Cron defaults the prefix when the fragment omits it, so that is legal.
+    #[test]
+    fn an_absent_internal_path_is_legal() {
+        assert!(check_schedules(&[schedule(r#"{"scheduleType": "x"}"#)]).is_ok());
+    }
+
+    /// The doubled form: sign, refdata and gateway declare this today, and
+    /// every one of their fires lands on a route that does not exist.
+    #[test]
+    fn a_full_run_route_in_the_prefix_is_refused() {
+        let err = check_schedules(&[schedule(
+            r#"{"internalPath": "/v1/internal/schedules/run"}"#,
+        )])
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("test_schedule"), "names the schedule: {err}");
+        assert!(err.contains("/schedules/run/schedules/run"), "{err}");
+    }
+
+    /// The form payments declares: a route cron never calls.
+    #[test]
+    fn a_trigger_route_is_refused() {
+        let err = check_schedules(&[schedule(
+            r#"{"internalPath": "/v1/internal/schedules/trigger"}"#,
+        )])
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("never to a `/trigger` route"), "{err}");
+    }
+
+    /// The guard reads every schedule, not only the first.
+    #[test]
+    fn every_schedule_is_checked() {
+        let list = [
+            schedule(r#"{"internalPath": "/v1/internal"}"#),
+            schedule(r#"{"internalPath": "/v1/internal/schedules/run"}"#),
+        ];
+        let err = check_schedules(&list).unwrap_err().to_string();
+        assert!(err.contains("test_schedule"), "{err}");
     }
 }

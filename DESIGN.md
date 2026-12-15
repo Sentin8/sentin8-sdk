@@ -196,6 +196,16 @@ pub struct ScheduleDecl {
 `cron.schedules` rows (env-scoped, `schedule_type` unique per
 (env, domain)).
 
+**`internalPath` is a prefix, not a route.** Cron posts to
+`{baseUrl}{internalPath}/schedules/run` with
+`{schedule_id, schedule_type, env_id, correlation_id, idempotency_key}`;
+`target_config` is never sent. A service serving
+`POST /v1/internal/schedules/run` therefore declares
+`{"internalPath": "/v1/internal"}`, and its handler dispatches on the
+`schedule_type` in the body. Declaring the full route doubles the suffix and
+every fire lands on a 404, so `check_schedules` refuses that form, and a
+`/trigger` route cron never calls, when the registration is printed.
+
 ### 3.1 MemBus frame (telemetry class)
 
 ```text
