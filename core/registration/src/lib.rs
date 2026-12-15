@@ -488,12 +488,10 @@ pub const CRON_RUN_SUFFIX: &str = "/schedules/run";
 /// Fails with a message naming the schedule and the path it declared, so the
 /// fix is a one-line edit at the declaration rather than a debugging session
 /// in cron's job table.
-pub fn check_schedules(
-    schedules: &[ScheduleDecl],
-) -> anyhow::Result<&[ScheduleDecl]> {
+pub fn check_schedules(schedules: &[ScheduleDecl]) -> anyhow::Result<&[ScheduleDecl]> {
     for schedule in schedules {
-        let fragment: serde_json::Value = serde_json::from_str(schedule.target_config)
-            .map_err(|e| {
+        let fragment: serde_json::Value =
+            serde_json::from_str(schedule.target_config).map_err(|e| {
                 anyhow::anyhow!(
                     "schedule `{}` declares a target_config that is not JSON: {e}",
                     schedule.schedule_type
