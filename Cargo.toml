@@ -35,7 +35,6 @@ members = [
     "identity/fapi",
     "identity/auth-client",
     "identity/m2m",
-    "identity/secrets",
     "identity/workload-registry",
     # ── tls plane (L3) ──
     "tls/tls",
@@ -158,7 +157,6 @@ sentin8-jwt = { path = "identity/jwt" }
 sentin8-fapiclient = { path = "identity/fapi" }
 sentin8-auth-client = { path = "identity/auth-client" }
 sentin8-m2m = { path = "identity/m2m" }
-sentin8-secrets = { path = "identity/secrets" }
 sentin8-tls = { path = "tls/tls" }
 sentin8-tls-contracts = { path = "tls/contracts" }
 sentin8-bus-contracts = { path = "bus/contracts" }
