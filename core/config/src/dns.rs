@@ -9,7 +9,7 @@
 //! This is **configuration surface only**: sentin8-config owns the
 //! profile shape (`sentin8.toml` / `SENTIN8_DNS_*` env); the resolver
 //! implementation that consumes it (hickory-proto with DNSSEC chain
-//! validation) lives in the vertical that needs it (email8's Mta for
+//! validation) lives in the vertical that needs it (example's Mta for
 //! DANE/MTX verification) or a future platform crate. Keeping the
 //! profile here means every vertical shares the same knobs.
 //!

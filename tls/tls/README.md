@@ -323,7 +323,7 @@ flowchart TD
   is not polled until the hold expires. Observed live: EVERY first-touch
   mint stalled exactly the 45 s hold window (mint itself ~100 ms), and
   five concurrent DCR retries parked five auth workers long enough for
-  the proxy to see "no Active instances" for sentin8:auth and a bank8 e2e
+  the proxy to see "no Active instances" for sentin8:auth and a example e2e
   globalSetup app install to 500. The fix is placement: the fetch (with
   its result handling - parse, register, persist, negative-cache arming,
   `pending` clear) runs as ONE `spawn_blocking` + `Handle::block_on`
@@ -338,7 +338,7 @@ flowchart TD
   `pending` marker leaks until a waiter timeout clears it, and every
   retry re-enters via the 30 s negative-cache gate - one peer abort
   suppresses cert issuance for that hostname for minutes (observed:
-  `openfin8-ca.prod.{org}` fetched at 02:15:42, no `new-order` ever
+  `example-ca.prod.{org}` fetched at 02:15:42, no `new-order` ever
   arrived, recovery only at 02:18:56 when an unrelated handshake
   re-triggered the fetch → BFF→fdx 502 across the whole consent flow).
   The owner task must therefore be `tokio::spawn`-ed DETACHED: it

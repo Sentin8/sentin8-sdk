@@ -20,10 +20,10 @@ sentin8 = { path = "sdk/rust/sentin8" }
 ## Quick start
 
 ```rust
-use sentin8::{ClientBuilder, Bank8:LedgerClient};
+use sentin8::{ClientBuilder, LedgerClient};
 
 # async fn run() -> Result<(), sentin8::Error> {
-let ledger = Bank8:LedgerClient::new("https://ledger.local.sentin8.dev")
+let ledger = LedgerClient::new("https://ledger.local.sentin8.dev")
     .with_token("m2m-token")
     .build();
 
@@ -36,13 +36,13 @@ let accounts = ledger.list_accounts(None).await?;
 
 | Module       | Client        | Purpose |
 |--------------|---------------|---------|
-| `sentin8::auth`  | `Sentin8:AuthClient`  | Users, sessions, clients, API keys, memberships |
-| `sentin8::ledger`  | `Bank8:LedgerClient`  | Accounts, products, postings, balances, schedules |
-| `sentin8::payments`  | `Bank8:PaymentsClient`  | Instructions, payments, instruments, rules, files |
+| `sentin8::auth`  | `AuthClient`  | Users, sessions, clients, API keys, memberships |
+| `sentin8::ledger`  | `LedgerClient`  | Accounts, products, postings, balances, schedules |
+| `sentin8::payments`  | `PaymentsClient`  | Instructions, payments, instruments, rules, files |
 | `sentin8::fdx`   | `Fdx8Client`   | Consents, recipient accounts, transfers, payments |
 | `sentin8::db`    | `Db8Client`    | Tables, data CRUD, posture |
-| `sentin8::buck`  | `Sentin8:StorageClient`  | Object upload/download, signed URLs |
-| `sentin8::bus`   | `Sentin8:BusClient`   | Produce, consume, ack, nack |
+| `sentin8::storage`  | `StorageClient`  | Object upload/download, signed URLs |
+| `sentin8::bus`   | `BusClient`   | Produce, consume, ack, nack |
 | `sentin8::fapiclient` | (re-export) | Discovery-driven FAPI OAuth/OIDC client |
 
 ## Builder pattern
@@ -74,7 +74,7 @@ let id = generate_correlation_id(); // UUID v4 string
 
 ## Error handling
 
-Each client exposes its own narrow error enum (`Sentin8:AuthError`, `Bank8:LedgerError`,
+Each client exposes its own narrow error enum (`AuthError`, `LedgerError`,
 …). The top-level `sentin8::Error` is a convenience enum for code that juggles
 several clients:
 
@@ -83,8 +83,8 @@ use sentin8::Error;
 
 fn handle(err: Error) {
     match err {
-        Error::Bank8:Ledger(e) => /* … */,
-        Error::Bank8:Payments(e) => /* … */,
+        Error::Ledger(e) => /* … */,
+        Error::Payments(e) => /* … */,
         _ => /* … */,
     }
 }

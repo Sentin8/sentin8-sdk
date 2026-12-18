@@ -189,7 +189,7 @@ impl TlsListener {
                 // CertificateVerify - the client sends its certificate
                 // UNSIGNED, the handshake degrades to anonymous, and every
                 // certificate-identity call 401s with "no client
-                // certificate" (bank8 e2e: bus SSE consumers stuck in a
+                // certificate" (example e2e: bus SSE consumers stuck in a
                 // 401 retry loop after the PQ CA reseed). The proof of
                 // possession is accepted without chain validation in every
                 // branch, so adding the PQ scheme here changes only the

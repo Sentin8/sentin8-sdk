@@ -85,7 +85,7 @@ impl SharedAdminState {
 
     /// The per-service policy-admin scope for this surface: `{first-two-segments}:policy:read` or `…:write`
     /// (e.g. service `sentin8:post` → `sentin8:post:policy:read`, service
-    /// `bank8:ledger` → `bank8:ledger:policy:write`). Every scope starts
+    /// `example:ledger` → `example:ledger:policy:write`). Every scope starts
     /// with its vertical - the crate name is NOT a service identity, so a
     /// bare `sentin8:policy:*` literal would violate the uniform naming
     /// rule. Falls back to the whole service string when it has fewer than
@@ -102,8 +102,8 @@ impl SharedAdminState {
 }
 
 /// Scope namespace for a service identity: the first TWO colon segments
-/// plus a trailing colon. `bank8:ledger` →
-/// `bank8:ledger:`; `sentin8:post` → `sentin8:post:`.
+/// plus a trailing colon. `example:ledger` →
+/// `example:ledger:`; `sentin8:post` → `sentin8:post:`.
 fn scope_prefix(service: &str) -> String {
     let mut segs = service.split(':');
     match (segs.next(), segs.next()) {

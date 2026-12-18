@@ -127,7 +127,7 @@ struct CachedJwks {
 /// host: `https://auth.{env-domain}`. The env domain is OPAQUE - an
 /// environment may live on the platform domain (`prod.ibank.local.sentin8.dev`),
 /// on a run-scoped org domain, or on a customer's own custom domain
-/// (`demo.loon8.com`). Nothing about the host's shape says which, so the
+/// (`demo.example.com`). Nothing about the host's shape says which, so the
 /// check NEVER parses it and NEVER couples it to the platform TLD.
 ///
 /// Accepted:
@@ -412,7 +412,7 @@ impl Client {
     ///
     /// # Parameters
     /// - `subject_token`: The access token to exchange.
-    /// - `audience`: The target service audience (e.g. `https://bank8-ledger.ops.sys.local.sentin8.dev`).
+    /// - `audience`: The target service audience (e.g. `https://example-ledger.ops.sys.local.sentin8.dev`).
     /// - `env_id`: The target environment ID.
     /// - `scope`: The requested scope (space-separated, already downscoped to
     ///   the target service's scopes). If empty, all subject scopes are kept.
@@ -1059,7 +1059,7 @@ impl UnverifiedClaims {
     }
 }
 
-/// Extract scopes matching a service prefix (e.g. "bank8:ledger:") from a
+/// Extract scopes matching a service prefix (e.g. "example:ledger:") from a
 /// scope string. Used to downscope the exchanged token to only the scopes
 /// needed for the target service. Also keeps `sentin8:sys:admin`
 /// (platform-admin bypass; uniform RBAC naming, architecture-principles

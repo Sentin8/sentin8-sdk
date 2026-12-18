@@ -460,11 +460,11 @@ impl Sentin8ConfigBuilder {
 ///
 /// Normalizes any accepted input to the colon form:
 /// - `sentin8:auth`              → `sentin8:auth` (canonical, returned as-is)
-/// - `bank8:payments:worker`     → `bank8:payments:worker` (canonical worker)
-/// - `bank8:payments:w`          → `bank8:payments:worker` (worker alias)
+/// - `example:payments:worker`     → `example:payments:worker` (canonical worker)
+/// - `example:payments:w`          → `example:payments:worker` (worker alias)
 /// - `sentin8-auth`              → `sentin8:auth` (legacy hyphen form)
-/// - `bank8-payments-worker`     → `bank8:payments:worker` (legacy hyphen form)
-/// - `bank8-ledger`              → `bank8:ledger` (legacy hyphen form)
+/// - `example-payments-worker`     → `example:payments:worker` (legacy hyphen form)
+/// - `example-ledger`              → `example:ledger` (legacy hyphen form)
 ///
 /// A legacy token has exactly one leading segment before the first dash
 /// (the vertical); every subsequent dash-separated component is joined
@@ -485,7 +485,7 @@ pub fn canonical_service_type(token: &str) -> String {
         return t;
     }
     // Legacy hyphen form: `vertical-rest…` → `vertical:rest…`.
-    // `bank8-payments-worker` → `bank8:payments-worker` → `bank8:payments:worker`.
+    // `example-payments-worker` → `example:payments-worker` → `example:payments:worker`.
     t.replace('-', ":")
 }
 
@@ -498,7 +498,7 @@ pub fn is_worker_service(service_type: &str) -> bool {
 
 /// The service identity without its `worker` segment.
 ///
-/// `bank8:payments:worker` → `bank8:payments`; `bank8:ledger` → `bank8:ledger`.
+/// `example:payments:worker` → `example:payments`; `example:ledger` → `example:ledger`.
 /// Does not normalize dash forms to colon form - callers working with
 /// legacy inputs should pass through [`canonical_service_type`] first.
 pub fn service_base_type(service_type: &str) -> &str {
@@ -514,7 +514,7 @@ pub fn service_base_type(service_type: &str) -> &str {
     service_type
 }
 
-/// The worker identity for a base identity - `bank8:payments` → `bank8:payments:worker`.
+/// The worker identity for a base identity - `example:payments` → `example:payments:worker`.
 /// Returns the input unchanged when it is not a base (non-worker) identity.
 pub fn worker_type(service_type: &str) -> String {
     if is_worker_service(service_type) {
@@ -525,7 +525,7 @@ pub fn worker_type(service_type: &str) -> String {
 
 /// Dash (DNS/binary) form of a service identity - `:` → `-`.
 ///
-/// `bank8:payments:worker` → `bank8-payments-worker`; `bank8:ledger` → `bank8-ledger`.
+/// `example:payments:worker` → `example-payments-worker`; `example:ledger` → `example-ledger`.
 /// Used for binary names, log filenames, and any DNS-derived label that
 /// starts from the full identity.
 pub fn service_dash_form(service_type: &str) -> String {
@@ -534,7 +534,7 @@ pub fn service_dash_form(service_type: &str) -> String {
 
 /// Upper-snake env-var slug - `:` and `-` → `_`, uppercased.
 ///
-/// `sentin8:stat` → `SENTIN8_STAT`; `bank8:payments` → `BANK8_PAYMENTS`.
+/// `sentin8:stat` → `SENTIN8_STAT`; `example:payments` → `EXAMPLE_PAYMENTS`.
 /// This is the slug used for `{SLUG}_PORT` / `{SLUG}_W_PORT` env vars.
 pub fn service_env_slug(service_type: &str) -> String {
     service_base_type(service_type)
@@ -547,10 +547,10 @@ pub fn service_env_slug(service_type: &str) -> String {
 /// Uniform rule: every RBAC name starts with its vertical - the namespace
 /// is the identity's first TWO segments
 /// plus a trailing colon, for ALL services (`sentin8:auth` →
-/// `sentin8:auth:`, `bank8:ledger` → `bank8:ledger:`). Workers resolve to
+/// `sentin8:auth:`, `example:ledger` → `example:ledger:`). Workers resolve to
 /// their base service's namespace. Platform scopes therefore carry the
 /// literal `sentin8` segment (`sentin8:auth:read`), exactly like vertical
-/// scopes (`bank8:ledger:products:write`) - no exceptions.
+/// scopes (`example:ledger:products:write`) - no exceptions.
 pub fn service_scope_namespace(service_type: &str) -> String {
     let base = service_base_type(service_type);
     let segments: Vec<&str> = base.split(':').collect();
@@ -571,12 +571,12 @@ impl Sentin8Config {
     /// Platform service domain: `{service}.ops.sys.{sentin8_domain}`.
     ///
     /// Accepts either a bare service name (`auth`), the colon identity
-    /// (`sentin8:auth`, `bank8:ledger`), or the legacy hyphen form
+    /// (`sentin8:auth`, `example:ledger`), or the legacy hyphen form
     /// (`sentin8-auth`). The input is normalized to the canonical colon
     /// identity first, then converted to the dash-form DNS label - e.g.
     /// `sentin8:auth` → `auth.ops.sys.local.sentin8.dev` (the `sentin8:`
-    /// prefix is dropped), `bank8:ledger` and the legacy `bank8-ledger`
-    /// both → `bank8-ledger.ops.sys.local.sentin8.dev`.
+    /// prefix is dropped), `example:ledger` and the legacy `example-ledger`
+    /// both → `example-ledger.ops.sys.local.sentin8.dev`.
     ///
     /// E.g. `auth.ops.sys.local.sentin8.dev`.
     pub fn platform_domain(&self, service: &str) -> String {
@@ -600,7 +600,7 @@ impl Sentin8Config {
     /// Platform services like `sentin8:func` have `subdomain = "func"` in the
     /// registry, so the upstream URL becomes `func.ops.sys.local.sentin8.dev` (not
     /// `sentin8-func.ops.sys.local.sentin8.dev`). Vertical services like
-    /// `bank8:ledger` have `subdomain = "bank8-ledger"` (the DNS label form of
+    /// `example:ledger` have `subdomain = "example-ledger"` (the DNS label form of
     /// the identity). Inputs are normalized to the canonical colon identity
     /// first, so legacy hyphen callers resolve identically.
     pub async fn resolve_subdomain(&self, pool: &sqlx::PgPool, service: &str) -> String {
@@ -615,10 +615,10 @@ impl Sentin8Config {
         .flatten()
         // The fallback must be DNS-valid (config README §5): under a
         // tenant-scoped RLS context the SYSTEM-scoped registry row is
-        // invisible, and the raw colon identity (`openfin8:ca`) is not a
-        // hostname - a URL built from it (`https://openfin8:ca.…`) cannot be
+        // invisible, and the raw colon identity (`example:ca`) is not a
+        // hostname - a URL built from it (`https://example:ca.…`) cannot be
         // navigated by any browser (colon = authority/port separator) nor
-        // matched by TLS SNI. The dash form (`openfin8-ca`) is the registry's
+        // matched by TLS SNI. The dash form (`example-ca`) is the registry's
         // own convention for vertical services, so the fallback matches it
         // by construction.
         .unwrap_or_else(|| service_dash_form(&canonical))
@@ -1214,19 +1214,19 @@ pub fn remap_app_dir(path: &str) -> Option<String> {
 ///
 /// Platform services (`sentin8:*` / `sentin8-*`) own the `sentin8`
 /// database; a vertical service owns its vertical's database - the first
-/// identity segment (`bank8:ledger` → `bank8`, `bank8:payments:worker` →
-/// `bank8`). This is the *expected* database for the service's main pool;
+/// identity segment (`example:ledger` → `example`, `example:payments:worker` →
+/// `example`). This is the *expected* database for the service's main pool;
 /// a DSN pointing anywhere else is a misconfiguration (wrong-database
 /// accident) and must fail fast at boot, never silently fall back.
 ///
 /// # Examples
 ///
 /// ```
-/// assert_eq!(sentin8_config::expected_database_name("bank8:ledger"), "bank8");
+/// assert_eq!(sentin8_config::expected_database_name("example:ledger"), "example");
 /// assert_eq!(sentin8_config::expected_database_name("sentin8:auth"), "sentin8");
 /// assert_eq!(
-///     sentin8_config::expected_database_name("bank8:payments:worker"),
-///     "bank8");
+///     sentin8_config::expected_database_name("example:payments:worker"),
+///     "example");
 /// ```
 pub fn expected_database_name(service_identity: &str) -> String {
     let canonical = canonical_service_type(service_identity);
@@ -1244,13 +1244,13 @@ pub fn expected_database_name(service_identity: &str) -> String {
 /// `service_type` the service already hardcodes in `main.rs`:
 ///
 /// - **role** - the canonical identity with `:`→`_` and the `_service`
-///   suffix: `exchange8:sor` → `exchange8_sor_service`.
+///   suffix: `example:sor` → `example_sor_service`.
 ///   `:worker` identities resolve to the parent service's role
-///   (`bank8:payments:worker` → `bank8_payments_service` - the worker
+///   (`example:payments:worker` → `example_payments_service` - the worker
 ///   rides the same schema/role as its parent; a separate role would
 ///   defeat schema-per-service).
 /// - **database** - [`expected_database_name`] (the vertical, VDC
-///   §VDC.3): `exchange8:sor` → `exchange8`.
+///   §VDC.3): `example:sor` → `example`.
 /// - **host/port** - `SENTIN8_PG_HOST` / `SENTIN8_PG_PORT`, defaulting
 ///   to `localhost` / `5432`.
 ///
@@ -1263,15 +1263,15 @@ pub fn expected_database_name(service_identity: &str) -> String {
 ///
 /// ```
 /// assert_eq!(
-///     sentin8_config::service_database_url("exchange8:sor"),
-///     "postgres://exchange8_sor_service@localhost:5432/exchange8");
+///     sentin8_config::service_database_url("example:sor"),
+///     "postgres://example_sor_service@localhost:5432/example");
 /// assert_eq!(
-///     sentin8_config::service_database_url("bank8:ledger"),
-///     "postgres://bank8_ledger_service@localhost:5432/bank8");
+///     sentin8_config::service_database_url("example:ledger"),
+///     "postgres://example_ledger_service@localhost:5432/example");
 /// // Workers ride the parent service's role + database:
 /// assert_eq!(
-///     sentin8_config::service_database_url("bank8:payments:worker"),
-///     "postgres://bank8_payments_service@localhost:5432/bank8");
+///     sentin8_config::service_database_url("example:payments:worker"),
+///     "postgres://example_payments_service@localhost:5432/example");
 /// ```
 pub fn service_database_url(service_identity: &str) -> String {
     // Workers connect with the PARENT service's role (schema-per-service:
@@ -1295,12 +1295,12 @@ pub fn service_database_url(service_identity: &str) -> String {
 ///
 /// ```
 /// assert_eq!(sentin8_config::dsn_database_name(
-///     "postgres://u:p@localhost:5432/bank8").as_deref(), Some("bank8"));
+///     "postgres://u:p@localhost:5432/example").as_deref(), Some("example"));
 /// assert_eq!(sentin8_config::dsn_database_name(
 ///     "postgres://u:p@localhost:5432/sentin8?sslmode=require").as_deref(),
 ///     Some("sentin8"));
 /// assert_eq!(sentin8_config::dsn_database_name(
-///     "host=localhost dbname=bank8").as_deref(), Some("bank8"));
+///     "host=localhost dbname=example").as_deref(), Some("example"));
 /// assert_eq!(sentin8_config::dsn_database_name(
 ///     "postgres://u:p@localhost:5432/"), None);
 /// ```
@@ -1726,8 +1726,8 @@ mod tests {
         assert_eq!(service_env_slug("sentin8:auth"), "SENTIN8_AUTH");
         assert_eq!(service_env_slug("sentin8:stat"), "SENTIN8_STAT");
         assert_eq!(service_env_slug("bank8:ledger"), "BANK8_LEDGER");
-        // Workers derive from the base - BANK8_PAYMENTS_W_PORT, not
-        // BANK8_PAYMENTS_WORKER_PORT.
+        // Workers derive from the base - EXAMPLE_PAYMENTS_W_PORT, not
+        // EXAMPLE_PAYMENTS_WORKER_PORT.
         assert_eq!(service_env_slug("bank8:payments:worker"), "BANK8_PAYMENTS");
     }
 

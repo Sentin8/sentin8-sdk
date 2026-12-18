@@ -286,7 +286,7 @@ impl ResolvesServerCert for WildcardCertResolver {
             // until the hold expires. Observed live: EVERY first-touch
             // mint took exactly CERT_FETCH_WAIT_S from spawn to the first
             // Acme request (the mint itself is ~100 ms), and five
-            // concurrent DCR retries (ebank install in bank8 e2e
+            // concurrent DCR retries (ebank install in example e2e
             // globalSetup) parked five sentin8:auth workers for 45 s each
             // until the proxy's registry view lapsed ("no Active
             // instances") and POST /v1/app/setup 500ed. spawn_blocking

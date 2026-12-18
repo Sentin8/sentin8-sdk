@@ -37,7 +37,7 @@
 //! use sentin8_tls::Sentin8Tls;
 //!
 //! let tls = Sentin8Tls::builder()
-//!     .service_identity("bank8:ledger")
+//!     .service_identity("example:ledger")
 //!     .acme_directory_url(acme_url)
 //!     .sentin8_domain("local.sentin8.dev")
 //!     .build()

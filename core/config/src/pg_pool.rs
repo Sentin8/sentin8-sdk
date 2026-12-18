@@ -194,8 +194,8 @@ fn workload_pair_for_role(role: &str) -> Result<(String, String), String> {
         "postgres-ops".to_string()
     } else {
         // `sentin8_ai_service` → `sentin8_ai`; `sentin8_app_dev` →
-        // `sentin8_app`. Vertical roles (`bank8_ledger_service` →
-        // `bank8_ledger`) reduce identically - zero vertical knowledge.
+        // `sentin8_app`. Vertical roles (`example_ledger_service` →
+        // `example_ledger`) reduce identically - zero vertical knowledge.
         role.trim_end_matches("_service")
             .trim_end_matches("_dev")
             .replace(['/', ':'], "_")

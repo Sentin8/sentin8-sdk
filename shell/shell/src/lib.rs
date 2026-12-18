@@ -46,7 +46,7 @@
 //!   the shell mounts its own `/v1/health` (unless overridden).
 //! - **Value state** - the closure returns the service's existing `Clone`
 //!   state struct directly; handlers keep extracting `State<AppState>`
-//!   (the bank8/hotel8/sentin8 platform convention). **No handler
+//!   (the platform's own and every vertical's convention). **No handler
 //!   changes.** The service mounts its own `/v1/health` (custom payload,
 //!   OpenAPI-annotated) inside `with_router` via [`with_own_health`].
 //!
@@ -116,7 +116,7 @@ use std::sync::Arc;
 ///   `Arc`, 5-minute TTL) - construct once, clone is cheap
 #[derive(Debug, Clone)]
 pub struct ShellConfig {
-    /// Service identity (e.g. `sentin8:db`, `bank8:ledger`)
+    /// Service identity (e.g. `sentin8:db`, `example:ledger`)
     /// - the colon identity form.
     pub service_type: &'static str,
     pub port: u16,
@@ -134,8 +134,8 @@ pub struct ShellConfig {
 }
 
 impl ShellConfig {
-    /// `service_env` is the upper-snake service slug, e.g. `EXCHANGE8_ME`
-    /// (captain injects `EXCHANGE8_ME_PORT` etc.).
+    /// `service_env` is the upper-snake service slug, e.g. `EXAMPLE_ME`
+    /// (captain injects `EXAMPLE_ME_PORT` etc.).
     pub fn from_env(service_type: &'static str, service_env: &str) -> Self {
         let cfg = sentin8_config::Sentin8Config::from_env();
         let port = std::env::var(format!("{service_env}_PORT"))
@@ -233,8 +233,8 @@ impl sentin8_shield::admin::HasPolicyAdmin for AppState {
 // ------------------------------------------------------------------------
 // ------------------------------------------------------------------------
 // The SHELL boots policy for every service in boot step 8 and exposes
-// the engine as `ServiceCore::admin.policy`. Value-state services (bank8/
-// hotel8 convention, whose `AppState` is NOT `ServiceCore`) copy that Arc
+// the engine as `ServiceCore::admin.policy`. Value-state services (example/
+// example convention, whose `AppState` is NOT `ServiceCore`) copy that Arc
 // into their own state; Arc-state services read it directly. This module is
 // only the step-5 gate glue. The old `engine`/`boot` per-service accessors
 // are GONE - a service booting a second engine would
@@ -511,9 +511,9 @@ pub struct Sentin8Shell<S = Arc<ServiceCore>> {
 impl Sentin8Shell<Arc<ServiceCore>> {
     /// Create a new shell for a service.
     ///
-    /// - `service_type`: the registration slug (e.g. `"bank8-ledger"`)
+    /// - `service_type`: the registration slug (e.g. `"example-ledger"`)
     /// - `service_env`: the upper-snake env prefix captain injects
-    ///   (e.g. `"BANK8_LEDGER"` → `BANK8_LEDGER_PORT`)
+    ///   (e.g. `"EXAMPLE_LEDGER"` → `EXAMPLE_LEDGER_PORT`)
     pub fn new(service_type: &'static str, service_env: &'static str) -> Self {
         Sentin8Shell {
             service_type,

@@ -253,7 +253,7 @@ async fn promote_peer_cert(
 #[derive(Default)]
 pub struct Sentin8TlsBuilder {
     config: Sentin8TlsConfig,
-    /// The embedding service's identity (e.g. `bank8:ledger`). Defaults
+    /// The embedding service's identity (e.g. `example:ledger`). Defaults
     /// from `SENTIN8_TLS_SERVICE_IDENTITY`; names the cert-bound
     /// `{dash}-tls` M2M workload the database-free resolver presents to
     /// Sys's resolve endpoint .
@@ -265,7 +265,7 @@ pub struct Sentin8TlsBuilder {
 }
 
 impl Sentin8TlsBuilder {
-    /// Set the embedding service's identity (e.g. `bank8:ledger`,
+    /// Set the embedding service's identity (e.g. `example:ledger`,
     /// `sentin8:auth`) - names the cert-bound `{dash}-tls` M2M workload
     /// the database-free resolver uses for Sys `GET /v1/resolve/hostname`
     /// (design/sentin8-vertical-data-plane-contract.md §VDC.7).

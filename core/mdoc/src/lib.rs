@@ -9,7 +9,7 @@
 //! - the **verifier** role (sentin8-auth OID4VP): verifies the COSE_Sign1
 //!   against the `x5chain` leaf, checks the digest coverage, and parses the
 //!   `DeviceResponse` presentations (ISO 18013-7).
-//! - the **wallet** role (wallet8 and every vertical): builds the
+//! - the **wallet** role (example and every vertical): builds the
 //!   `DeviceResponse` - selective disclosure by digestID, the device
 //!   signature over the OID4VP session transcript - and parses verifier
 //!   requests.

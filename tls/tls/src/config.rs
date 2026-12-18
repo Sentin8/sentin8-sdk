@@ -13,7 +13,7 @@ use std::env;
 /// Configuration for the `sentin8-tls` library.
 #[derive(Debug, Clone)]
 pub struct Sentin8TlsConfig {
-    /// The embedding service's identity (e.g. `bank8:ledger`). Names the
+    /// The embedding service's identity (e.g. `example:ledger`). Names the
     /// cert-bound `{dash}-tls` M2M workload the database-free resolver
     /// uses for Sys `GET /v1/resolve/hostname` - the library
     /// holds NO database connection.

@@ -18,12 +18,12 @@
 //! use sentin8_registration::{print_registration, PgRole, Registration};
 //!
 //! const PG_ROLES: &[PgRole] = &[
-//!     PgRole { scope: "ledger:read,ledger:write", role: "bank8_ledger_service", bypass_rls: false },
+//!     PgRole { scope: "ledger:read,ledger:write", role: "example_ledger_service", bypass_rls: false },
 //! ];
 //!
 //! pub fn print(section: Option<String>) -> anyhow::Result<()> {
 //!     let reg = Registration {
-//!         service_type: "bank8-ledger",
+//!         service_type: "example-ledger",
 //!         // ... data-only fields ...
 //!     };
 //!     print_registration(section, &reg, || serde_json::to_value(MyOpenApi::openapi()))
@@ -135,7 +135,7 @@ pub struct PgRole {
     /// Comma-separated scopes the role's grants serve (provenance for
     /// the registration audit; the connection itself is certified).
     pub scope: &'static str,
-    /// PostgreSQL role name (e.g. `"bank8_ledger_service"`). Roles are
+    /// PostgreSQL role name (e.g. `"example_ledger_service"`). Roles are
     /// cluster-wide; grants live in [`PgRole::database`] only.
     pub role: &'static str,
     /// Whether the role gets `BYPASSRLS`. No role on the cluster may
@@ -259,7 +259,7 @@ pub struct RelationDecl {
 /// triggers. `target.kind` is `func` | `flow` | `cron` | `direct`.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct EventTriggerDecl {
-    /// Event type to match, e.g. `bank8:ledger:posting:committed`.
+    /// Event type to match, e.g. `example:ledger:posting:committed`.
     pub event_type: &'static str,
     /// Target binding: `{"kind": "flow", "logic_id": "..."}` |
     /// `{"kind": "func", "module_id": "...", "hook": "..."}` |

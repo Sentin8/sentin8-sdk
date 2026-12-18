@@ -80,8 +80,8 @@ Components:
 - **`OrgDomain` / `EnvDomain` / `AppDomain`** - thin validated wrappers
   with `{service}`-specific subdomain builders at the right scope.
 - **`canonical_service_type(token)`** - the identity normalizer:
-  `sentin8-auth` → `sentin8:auth`, `bank8:payments:w` →
-  `bank8:payments:worker`; colon identities pass through unchanged.
+  `sentin8-auth` → `sentin8:auth`, `example:payments:w` →
+  `example:payments:worker`; colon identities pass through unchanged.
 
 ## 5. Rationale, Trade-offs, and Alternatives
 
@@ -98,13 +98,13 @@ Components:
 - **The registry fallback is always DNS-valid.** The fallback for a
   service identity that the registry query could not see (RLS-scoped
   connection, brand-new vertical before enroll converges) must be the
-  **dash form** of the identity (`openfin8:ca` → `openfin8-ca`), never the raw
+  **dash form** of the identity (`example:ca` → `example-ca`), never the raw
   colon form. A colon in a hostname is not a valid DNS label: browsers
-  reject `location.href = "https://openfin8:ca.…"` outright (SyntaxError -
+  reject `location.href = "https://example:ca.…"` outright (SyntaxError -
   the colon parses as a port separator in the authority), TLS SNI cannot
   match it, and the proxy has no route for it. The class-defining failure
   this rule prevents: an OAuth `redirect_uri` built from the fallback
-  (`https://openfin8-ca.prod.{org}.…/fdx/consents/callback`) is registered
+  (`https://example-ca.prod.{org}.…/fdx/consents/callback`) is registered
   at DCR, survives the whole PAR/authorize flow, and only detonates
   client-side at the consent page's final navigation - unreachable from
   any server-side log except the browser console. Observed live (auth-ui
@@ -141,7 +141,7 @@ Components:
   - All derived domains are lowercase DNS labels; the colon identity's
     `sentin8:` prefix is dropped in DNS form (`sentin8:auth` → `auth.…`),
     while vertical identities keep their vertical label
-    (`bank8:ledger` → `bank8-ledger.…`).
+    (`example:ledger` → `example-ledger.…`).
   - `service_scope_namespace` always starts with the vertical - the
     platform vertical gets no special case.
   - Env slugs are derived from the *base* identity (workers share the

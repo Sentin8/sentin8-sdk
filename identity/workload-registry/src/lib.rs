@@ -67,15 +67,30 @@ pub enum RegistryError {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct WorkloadRecord {
     /// The vertical this workload belongs to (- Bus's event-ownership
-    /// gate: `bank8` workloads may not produce `sentin8:*` events).
+    /// gate: a workload may not produce another vertical's events).
     pub vertical: String,
     /// The service_type the workload performs work FOR (- Sys's
     /// tenant-snapshot scoped discovery).
     pub service_type: String,
     /// The closed scope set this workload may exercise (Shield input).
+    ///
+    /// One workload name can be granted by several services: the platform
+    /// `sentin8:cron` workload fires every service's
+    /// `POST {internalPath}/schedules/run`, so each service that serves a
+    /// schedule route grants it the scope that route checks. This is the
+    /// UNION of their grants, materialized at publish time so consumers keep
+    /// reading one flat set.
     pub scopes: Vec<String>,
     /// The revocation flag - `false` refuses every call within the TTL.
     pub enabled: bool,
+    /// The scope set each contributing service declared, keyed by its
+    /// `service_type`. One workload can be granted by several services, so
+    /// the record has to remember who granted what: a replacing write left
+    /// only the last-enrolled service's scope, and a sibling's re-enroll
+    /// must update ITS OWN grant without dropping the others. `scopes` is
+    /// always the union of these values.
+    #[serde(default)]
+    pub granted_by: std::collections::BTreeMap<String, Vec<String>>,
 }
 
 /// The boot-loaded registry map. Cheap to clone (wraps `Arc`).
@@ -268,6 +283,24 @@ fn load_cache_file() -> Option<HashMap<String, WorkloadRecord>> {
 
 // ── Publish helpers (the enroll/CLI side - the map's owner) ──────────
 
+/// The union of every contributing service's granted scopes, in a stable
+/// order (the services are sorted by `service_type`, and each one's scopes
+/// keep their declared order).
+///
+/// The record's `scopes` is always this union: consumers read one flat set
+/// and never need to know which service granted a scope.
+fn union_of_grants(grants: &std::collections::BTreeMap<String, Vec<String>>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for scopes in grants.values() {
+        for scope in scopes {
+            if !out.contains(scope) {
+                out.push(scope.clone());
+            }
+        }
+    }
+    out
+}
+
 /// Publish one SERVICE's map entries (the enroll path: delete the
 /// service's stale fields first - entries whose `service_type` matches -
 /// then publish the fresh set + declared set; idempotent, whole-state per
@@ -297,15 +330,28 @@ pub async fn publish_service(
     // The SERVICE's stale fields must go (a workload re-enrolled away or
     // deleted must not linger) - but ONLY this service's: match on the
     // record's `service_type`, never on `vertical` (siblings share it).
+    //
+    // A record that several services contributed to (`granted_by` has more
+    // than this service) is NOT stale: it is a shared workload such as the
+    // platform Cron's `sentin8:cron`, and deleting it would drop every
+    // sibling's granted scope. Only a record this service solely owns and no
+    // longer declares is removed.
     let service_type = entries.first().map(|(_, r)| r.service_type.clone());
     if let Some(service_type) = &service_type {
+        let declared: Vec<&str> = entries.iter().map(|(w, _)| w.as_str()).collect();
         let existing: HashMap<String, String> = client
             .hgetall(WORKLOADS_KEY)
             .await
             .map_err(|e| RegistryError::Unreachable(e.to_string()))?;
         for (workload, json) in existing {
+            if declared.contains(&workload.as_str()) {
+                continue;
+            }
             if let Ok(rec) = serde_json::from_str::<WorkloadRecord>(&json) {
-                if &rec.service_type == service_type {
+                let solely_owned = rec.granted_by.is_empty()
+                    || (rec.granted_by.len() == 1
+                        && rec.granted_by.keys().next().map(String::as_str) == Some(service_type));
+                if &rec.service_type == service_type && solely_owned {
                     let _: Result<usize, _> = client.hdel(WORKLOADS_KEY, &workload).await;
                     let _: Result<usize, _> = client.srem(DECLARED_KEY, &workload).await;
                 }
@@ -313,7 +359,44 @@ pub async fn publish_service(
         }
     }
     for (workload, rec) in entries {
-        let json = serde_json::to_string(rec).map_err(|e| RegistryError::Decode(e.to_string()))?;
+        // One workload name can be granted by SEVERAL services: the platform
+        // Cron workload `sentin8:cron` fires every service's
+        // `POST {internalPath}/schedules/run`, so each service that serves
+        // one grants it the scope its schedule route checks, and cron itself
+        // grants it its own produce scope. The hash holds ONE record per
+        // workload, so the scopes are the UNION of every publisher's - a
+        // replacing write left only the last-enrolled service's scope, and
+        // every earlier service's schedule fire answered
+        // `403 forbidden by policy`.
+        let mut rec = rec.clone();
+        let mut owners: std::collections::BTreeMap<String, Vec<String>> =
+            std::collections::BTreeMap::new();
+        if let Some(existing_json) = client
+            .hget::<_, _, Option<String>>(WORKLOADS_KEY, workload)
+            .await
+            .map_err(|e| RegistryError::Unreachable(e.to_string()))?
+        {
+            if let Ok(existing) = serde_json::from_str::<WorkloadRecord>(&existing_json) {
+                owners = existing.granted_by.clone();
+                // An older record carries no per-service map: its flat scopes
+                // belong to the service that wrote it. Seeding the map with
+                // that one entry keeps the merge from dropping them, and the
+                // next publish carries the breakdown forward.
+                if owners.is_empty() && !existing.scopes.is_empty() {
+                    owners.insert(existing.service_type.clone(), existing.scopes.clone());
+                }
+                // A revoked workload stays revoked: an enroll must not
+                // silently re-enable what an operator disabled.
+                rec.enabled = rec.enabled && existing.enabled;
+            }
+        }
+        // This service's declared set replaces its own previous grant; every
+        // other service's grant is kept as it was.
+        owners.insert(rec.service_type.clone(), rec.scopes.clone());
+        rec.scopes = union_of_grants(&owners);
+        rec.granted_by = owners;
+
+        let json = serde_json::to_string(&rec).map_err(|e| RegistryError::Decode(e.to_string()))?;
         let _: Result<usize, _> = client.hset(WORKLOADS_KEY, workload, &json).await;
         let _: Result<usize, _> = client.sadd(DECLARED_KEY, workload).await;
     }
@@ -364,10 +447,73 @@ mod tests {
             service_type: "sentin8:db".into(),
             scopes: vec!["sentin8:bus:produce".into()],
             enabled: true,
+            granted_by: std::collections::BTreeMap::from([(
+                "sentin8:db".to_string(),
+                vec!["sentin8:bus:produce".to_string()],
+            )]),
         };
         let json = serde_json::to_string(&rec).unwrap();
         let back: WorkloadRecord = serde_json::from_str(&json).unwrap();
         assert_eq!(rec, back);
+    }
+
+    #[test]
+    fn one_workload_granted_by_several_services_keeps_every_scope() {
+        // The platform Cron workload fires every service's internal
+        // schedule route, so several services each grant it a scope. The
+        // record is one per workload, so the union must keep them all - a
+        // replace left only the last-enrolled service's scope.
+        let mut grants: std::collections::BTreeMap<String, Vec<String>> =
+            std::collections::BTreeMap::new();
+        grants.insert(
+            "alpha:payments".into(),
+            vec!["alpha:payments:instructions:write".into()],
+        );
+        grants.insert(
+            "alpha:lending".into(),
+            vec!["alpha:lending:schedules:write".into()],
+        );
+        grants.insert("sentin8:cron".into(), vec!["sentin8:bus:produce".into()]);
+        let union = union_of_grants(&grants);
+        assert_eq!(union.len(), 3);
+        assert!(union.contains(&"alpha:payments:instructions:write".to_string()));
+        assert!(union.contains(&"alpha:lending:schedules:write".to_string()));
+        assert!(union.contains(&"sentin8:bus:produce".to_string()));
+    }
+
+    #[test]
+    fn a_re_enrolled_service_replaces_only_its_own_grant() {
+        let mut grants: std::collections::BTreeMap<String, Vec<String>> =
+            std::collections::BTreeMap::new();
+        grants.insert(
+            "alpha:ledger".into(),
+            vec!["alpha:ledger:schedules:write".into()],
+        );
+        grants.insert(
+            "alpha:lending".into(),
+            vec!["alpha:lending:schedules:write".into()],
+        );
+        // One service re-enrolls with a different scope: only its own entry
+        // changes, its siblings' grants are untouched.
+        grants.insert(
+            "alpha:ledger".into(),
+            vec!["alpha:ledger:schedules:read".into()],
+        );
+        let union = union_of_grants(&grants);
+        assert!(union.contains(&"alpha:lending:schedules:write".to_string()));
+        assert!(union.contains(&"alpha:ledger:schedules:read".to_string()));
+        assert!(!union.contains(&"alpha:ledger:schedules:write".to_string()));
+    }
+
+    #[test]
+    fn a_record_without_the_grant_map_still_parses() {
+        // An older record carries only the flat scope set; the map defaults
+        // to empty and publish seeds it from that service's own scopes.
+        let json =
+            r#"{"vertical":"sentin8","service_type":"sentin8:db","scopes":["a"],"enabled":true}"#;
+        let rec: WorkloadRecord = serde_json::from_str(json).unwrap();
+        assert!(rec.granted_by.is_empty());
+        assert_eq!(rec.scopes, vec!["a".to_string()]);
     }
 
     #[test]
@@ -395,8 +541,14 @@ mod tests {
     fn exposure_as_str_round_trips() {
         assert_eq!(Exposure::External.as_str(), "external");
         assert_eq!(Exposure::Internal.as_str(), "internal");
-        assert_eq!(Exposure::parse(Exposure::External.as_str()), Exposure::External);
-        assert_eq!(Exposure::parse(Exposure::Internal.as_str()), Exposure::Internal);
+        assert_eq!(
+            Exposure::parse(Exposure::External.as_str()),
+            Exposure::External
+        );
+        assert_eq!(
+            Exposure::parse(Exposure::Internal.as_str()),
+            Exposure::Internal
+        );
     }
 
     /// The matching rules are the load-bearing part (DESIGN §4.1): an exact
@@ -409,7 +561,10 @@ mod tests {
                 ("dash.ops.sys.example.com".to_string(), Exposure::External),
                 ("*.ops.sys.example.com".to_string(), Exposure::Internal),
                 ("*.prod.ibank.example.com".to_string(), Exposure::External),
-                ("bff.staging.ibank.example.com".to_string(), Exposure::Internal),
+                (
+                    "bff.staging.ibank.example.com".to_string(),
+                    Exposure::Internal,
+                ),
             ]))),
         };
 
@@ -685,9 +840,7 @@ pub async fn publish_exposure(
             // Absence is the internal marker - never store it.
             continue;
         }
-        let _: Result<usize, _> = client
-            .hset(EXPOSURE_KEY, &host, EXPOSURE_EXTERNAL)
-            .await;
+        let _: Result<usize, _> = client.hset(EXPOSURE_KEY, &host, EXPOSURE_EXTERNAL).await;
         published.push(host);
     }
     if let Ok(json) = serde_json::to_string(&published) {

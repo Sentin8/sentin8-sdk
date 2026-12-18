@@ -96,7 +96,7 @@ pub struct HostContextResolver {
     /// Sys base URL (`SENTIN8_SYS_URL` / derived platform domain).
     sys_url: String,
     /// The embedding service's identity (dash form) - names its `-tls`
-    /// certificate workload (`bank8-ledger-tls`).
+    /// certificate workload (`example-ledger-tls`).
     service_identity: String,
     /// Cert-presenting transport for the resolve call (built lazily on
     /// first cache miss - the `{dash}-tls` certificate IS the
@@ -109,7 +109,7 @@ impl HostContextResolver {
     /// Build a resolver over a pre-loaded mapping cache with the Sys owner
     /// API as the miss path.
     ///
-    /// `service_identity` names the embedding service (e.g. `bank8:ledger`);
+    /// `service_identity` names the embedding service (e.g. `example:ledger`);
     /// resolve calls present its cert-bound `{dash}-tls` workload identity.
     pub fn new(cache: MappingCache, service_identity: &str) -> Self {
         let cfg = sentin8_config::Sentin8Config::from_env();

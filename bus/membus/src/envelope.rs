@@ -42,7 +42,7 @@ pub const FIELD_PAYLOAD: &str = "p";
 #[derive(Debug, Clone, PartialEq)]
 pub struct Envelope {
     /// Event type - the platform colon convention, e.g.
-    /// `hotel8:pms:reservation:created`.
+    /// `example:pms:reservation:created`.
     pub event_type: String,
     /// Producer timestamp, unix microseconds.
     pub ts_us: u64,
