@@ -30,6 +30,7 @@
 | Telemetry emission | Policy decisions and service metrics publish fire-and-forget; a monitoring outage degrades to logs and never blocks a business request. |
 | Config derivation | Every URL/domain derives from one setting at runtime - no hardcoding, no per-environment code changes. |
 | Idle service discovery | Registry changes refresh immediately with targeted reads; quiet periods perform no repeated full scan before the safety deadline. |
+| Registry client reuse | Workload and TLS exposure snapshots refresh without rebuilding an mTLS Valkey connection every interval. |
 
 ### What the SDK does NOT own (business boundary)
 
@@ -76,7 +77,9 @@ Inbound: none (library plane).
 6. No legacy naming survives: one import shape, one facade, vendor names
    only in the lockfile.
 7. A timer-only service-discovery wake performs no registry read; full
-   refresh runs only for an unknown notification or the safety deadline.
+   refresh runs only for an `alert` notification or the safety deadline.
+8. Workload and exposure registry refreshes retain one mTLS Valkey client;
+   a reconnect is attempted only after a read failure and on a later tick.
 
 ## 6. Target-User Roles & Use Cases
 

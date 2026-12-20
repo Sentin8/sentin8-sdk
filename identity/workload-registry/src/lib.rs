@@ -131,11 +131,12 @@ impl WorkloadMap {
         let map = Self {
             inner: Arc::new(RwLock::new(HashMap::new())),
         };
-        let loaded = fetch_map(workload).await;
-        match loaded {
-            Ok(entries) => {
+        let loaded = load_map(workload).await;
+        let client = match loaded {
+            Ok((client, entries)) => {
                 *map.inner.write().await = entries.clone();
                 persist_cache_file(&entries);
+                Some(client)
             }
             Err(e) => {
                 // Outage at boot: fall back to the persisted cache file.
@@ -151,9 +152,10 @@ impl WorkloadMap {
                     }
                     _ => return Err(RegistryError::Unreachable(e.to_string())),
                 }
+                None
             }
-        }
-        map.spawn_refresh(workload.to_string());
+        };
+        map.spawn_refresh(workload.to_string(), client);
         Ok(map)
     }
 
@@ -168,7 +170,7 @@ impl WorkloadMap {
         let map = Self {
             inner: Arc::new(RwLock::new(HashMap::new())),
         };
-        map.spawn_refresh(workload.to_string());
+        map.spawn_refresh(workload.to_string(), None);
         map
     }
 
@@ -200,19 +202,31 @@ impl WorkloadMap {
     /// Spawn the TTL refresh loop (one background task per process). The
     /// workload identity is moved into the loop - the refresh presents the
     /// same certificate as the boot fetch.
-    fn spawn_refresh(&self, workload: String) {
+    fn spawn_refresh(&self, workload: String, mut client: Option<glide::GlideClient>) {
         let inner = Arc::clone(&self.inner);
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(REFRESH_INTERVAL).await;
-                match fetch_map(&workload).await {
+                let loaded = match client.as_ref() {
+                    Some(existing) => fetch_map(existing).await,
+                    None => match load_map(&workload).await {
+                        Ok((connected, entries)) => {
+                            client = Some(connected);
+                            Ok(entries)
+                        }
+                        Err(e) => Err(e),
+                    },
+                };
+                client = retain_client_after_read(client, loaded.is_ok());
+                match loaded {
                     Ok(entries) => {
                         persist_cache_file(&entries);
                         *inner.write().await = entries;
                     }
                     Err(e) => {
                         // Transient outage - keep serving the snapshot; the
-                        // next tick retries. NEVER fail-open to empty.
+                        // next tick reconnects and retries. NEVER fail-open
+                        // to empty or rebuild the TLS client on every tick.
                         tracing::debug!(error = %e, "workload-registry refresh failed - keeping snapshot");
                     }
                 }
@@ -226,15 +240,30 @@ impl WorkloadMap {
 /// to the sole ACL user with write rights on `m2m:workloads`/`m2m:declared`.
 pub const WRITER_WORKLOAD: &str = "valkey-registry-writer";
 
-/// Fetch the whole map from Valkey (one HGETALL on the boot/refresh path -
-/// never per-request). Presents the CALLING workload's certificate over
-/// the TLS plane (the CN maps to its read-scoped ACL user) via Valkey
-/// GLIDE (group DESIGN.md §3.1).
-async fn fetch_map(workload: &str) -> Result<HashMap<String, WorkloadRecord>, RegistryError> {
+fn retain_client_after_read<T>(client: Option<T>, read_succeeded: bool) -> Option<T> {
+    if read_succeeded {
+        client
+    } else {
+        None
+    }
+}
+
+async fn load_map(
+    workload: &str,
+) -> Result<(glide::GlideClient, HashMap<String, WorkloadRecord>), RegistryError> {
     let url = sentin8_config::Sentin8Config::valkey_url_from_env();
     let client = sentin8_middleware::valkey_client(&url, workload)
         .await
         .map_err(|e| RegistryError::Unreachable(e.to_string()))?;
+    let entries = fetch_map(&client).await?;
+    Ok((client, entries))
+}
+
+/// Fetch the whole map from an existing Valkey client (one HGETALL on the
+/// boot/refresh path - never per-request).
+async fn fetch_map(
+    client: &glide::GlideClient,
+) -> Result<HashMap<String, WorkloadRecord>, RegistryError> {
     use glide::AsyncCommands as _;
     let raw: HashMap<String, String> = client
         .hgetall(WORKLOADS_KEY)
@@ -439,6 +468,14 @@ pub async fn set_enabled(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn successful_refresh_retains_client_and_failure_invalidates_it() {
+        let client = std::rc::Rc::new(7_u8);
+        let retained = retain_client_after_read(Some(std::rc::Rc::clone(&client)), true);
+        assert!(std::rc::Rc::ptr_eq(&client, &retained.unwrap()));
+        assert!(retain_client_after_read(Some(std::rc::Rc::clone(&client)), false).is_none());
+    }
 
     #[test]
     fn record_round_trips() {
@@ -672,24 +709,28 @@ impl ExposureMap {
         let map = Self {
             inner: Arc::new(RwLock::new(HashMap::new())),
         };
-        match fetch_exposure_map(workload).await {
-            Ok(entries) => {
+        let client = match load_exposure_map(workload).await {
+            Ok((client, entries)) => {
                 *map.inner.write().await = entries.clone();
                 persist_exposure_cache(&entries);
+                Some(client)
             }
-            Err(e) => match load_exposure_cache() {
-                Some(entries) if !entries.is_empty() => {
-                    tracing::warn!(
-                        error = %e,
-                        count = entries.len(),
-                        "exposure: Valkey unreachable at boot - serving the persisted snapshot"
-                    );
-                    *map.inner.write().await = entries;
+            Err(e) => {
+                match load_exposure_cache() {
+                    Some(entries) if !entries.is_empty() => {
+                        tracing::warn!(
+                            error = %e,
+                            count = entries.len(),
+                            "exposure: Valkey unreachable at boot - serving the persisted snapshot"
+                        );
+                        *map.inner.write().await = entries;
+                    }
+                    _ => return Err(RegistryError::Unreachable(e.to_string())),
                 }
-                _ => return Err(RegistryError::Unreachable(e.to_string())),
-            },
-        }
-        map.spawn_refresh(workload.to_string());
+                None
+            }
+        };
+        map.spawn_refresh(workload.to_string(), client);
         Ok(map)
     }
 
@@ -699,7 +740,7 @@ impl ExposureMap {
         let map = Self {
             inner: Arc::new(RwLock::new(HashMap::new())),
         };
-        map.spawn_refresh(workload.to_string());
+        map.spawn_refresh(workload.to_string(), None);
         map
     }
 
@@ -743,27 +784,50 @@ impl ExposureMap {
         self.inner.read().await.len()
     }
 
-    fn spawn_refresh(&self, workload: String) {
+    fn spawn_refresh(&self, workload: String, mut client: Option<glide::GlideClient>) {
         let inner = Arc::clone(&self.inner);
         tokio::spawn(async move {
             let mut ticker = tokio::time::interval(REFRESH_INTERVAL);
             ticker.tick().await; // the first tick fires immediately - skip it
             loop {
                 ticker.tick().await;
-                if let Ok(entries) = fetch_exposure_map(&workload).await {
-                    *inner.write().await = entries;
+                let loaded = match client.as_ref() {
+                    Some(existing) => fetch_exposure_map(existing).await,
+                    None => match load_exposure_map(&workload).await {
+                        Ok((connected, entries)) => {
+                            client = Some(connected);
+                            Ok(entries)
+                        }
+                        Err(e) => Err(e),
+                    },
+                };
+                client = retain_client_after_read(client, loaded.is_ok());
+                match loaded {
+                    Ok(entries) => {
+                        *inner.write().await = entries;
+                    }
+                    Err(_) => {}
                 }
             }
         });
     }
 }
 
-/// Read the exposure hash from Valkey.
-async fn fetch_exposure_map(workload: &str) -> Result<HashMap<String, Exposure>, RegistryError> {
+async fn load_exposure_map(
+    workload: &str,
+) -> Result<(glide::GlideClient, HashMap<String, Exposure>), RegistryError> {
     let url = sentin8_config::Sentin8Config::valkey_url_from_env();
     let client = sentin8_middleware::valkey_client(&url, workload)
         .await
         .map_err(|e| RegistryError::Unreachable(e.to_string()))?;
+    let entries = fetch_exposure_map(&client).await?;
+    Ok((client, entries))
+}
+
+/// Read the exposure hash from an existing Valkey client.
+async fn fetch_exposure_map(
+    client: &glide::GlideClient,
+) -> Result<HashMap<String, Exposure>, RegistryError> {
     use glide::AsyncCommands as _;
     let raw: HashMap<String, String> = client
         .hgetall(EXPOSURE_KEY)

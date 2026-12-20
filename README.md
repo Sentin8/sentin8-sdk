@@ -127,6 +127,10 @@ kind.
   registry refresh. Named notifications update one service hash; ordinary
   timer wakeups issue no registry request; the 15-second safety deadline
   guarantees bounded full refresh even when notifications are missed.
+- `workload-registry` (`identity/workload-registry`): boot-loaded workload
+  and TLS exposure snapshots refresh through one long-lived mTLS Valkey
+  client per map. Periodic reads retain the client; failed reads preserve
+  the last snapshot and defer reconnect to the next refresh interval.
 - `otel_tracing` (`core/middleware`): OTLP span export. `init_otel_tracing`
   installs the exporter and tracer provider; `build_subscriber` adds the
   `tracing-opentelemetry` bridge so ordinary `#[instrument]` spans reach the
