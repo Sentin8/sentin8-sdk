@@ -29,6 +29,7 @@
 | Declarative registration | A service self-describes its admin scopes, policies, event triggers, and recurring schedules - enrollment provisions everything; the platform never hardcodes a vertical's details. |
 | Telemetry emission | Policy decisions and service metrics publish fire-and-forget; a monitoring outage degrades to logs and never blocks a business request. |
 | Config derivation | Every URL/domain derives from one setting at runtime - no hardcoding, no per-environment code changes. |
+| Idle service discovery | Registry changes refresh immediately with targeted reads; quiet periods perform no repeated full scan before the safety deadline. |
 
 ### What the SDK does NOT own (business boundary)
 
@@ -74,6 +75,8 @@ Inbound: none (library plane).
    owner repos.
 6. No legacy naming survives: one import shape, one facade, vendor names
    only in the lockfile.
+7. A timer-only service-discovery wake performs no registry read; full
+   refresh runs only for an unknown notification or the safety deadline.
 
 ## 6. Target-User Roles & Use Cases
 
@@ -92,6 +95,8 @@ Inbound: none (library plane).
   registrations eliminated).
 - Telemetry publish adds µs-class cost; zero added business-request
   failures on Valkey outage.
+- Idle service discovery performs zero full-registry reads between real
+  notifications and the 15-second safety deadline.
 
 ## 8. Dependencies & Reliance on Other Services
 
@@ -111,6 +116,8 @@ Inbound: none (library plane).
    after enroll.
 5. All consumer repos build against the new pin with import-first-segment
    changes only.
+6. An idle timer wake does not refresh the service registry; a named
+   notification uses one targeted read and safety refresh remains bounded.
 
 ## 10. Open Business Questions
 

@@ -123,6 +123,10 @@ kind.
 - `shell` (`sentin8-shell`): the canonical boot sequence (10 steps) every
   service runs - TLS acceptor, auth client, Shield boot, outbox relay,
   audit push loop.
+- `service-discovery` (`core/service-discovery`): event-driven Captain
+  registry refresh. Named notifications update one service hash; ordinary
+  timer wakeups issue no registry request; the 15-second safety deadline
+  guarantees bounded full refresh even when notifications are missed.
 - `otel_tracing` (`core/middleware`): OTLP span export. `init_otel_tracing`
   installs the exporter and tracer provider; `build_subscriber` adds the
   `tracing-opentelemetry` bridge so ordinary `#[instrument]` spans reach the

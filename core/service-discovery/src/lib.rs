@@ -90,6 +90,23 @@ const HEALTH_FRESHNESS_S: i64 = 30;
 /// resolved via service discovery" while the registry row was fresh).
 const SAFETY_POLL_S: u64 = 15;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RefreshAction {
+    None,
+    Targeted,
+    Full,
+}
+
+fn refresh_action(changed: Option<&str>, refresh_due: bool) -> RefreshAction {
+    match (changed, refresh_due) {
+        (Some(_), true) => RefreshAction::Full,
+        (Some("alert"), false) => RefreshAction::Full,
+        (Some(_), false) => RefreshAction::Targeted,
+        (None, true) => RefreshAction::Full,
+        (None, false) => RefreshAction::None,
+    }
+}
+
 /// One service instance as stored in Valkey.
 #[derive(Debug, Clone, Deserialize)]
 pub struct ServiceInstance {
@@ -332,27 +349,22 @@ impl ServiceDiscovery {
                 }
                 let refresh_due = last_refresh.elapsed() >= safety;
 
-                // a message payload names the service type
-                // that changed - refresh ONLY that type's hash (1
-                // HGETALL) instead of a full registry scan.
-                // `captain:changed` broadcasts to every subscriber; a
-                // full-scan-per-message was 63 HGETALL x 64 services x
-                // msg rate ~= 13,000 HGETALL/s fleet-wide - the root
-                // cause of the fleet-wide idle CPU (~20%/service) and
-                // RSS drift (heaptrack: ~5,000 TLS-decrypt allocations/s
-                // per idle service;). A payload that is not a
-                // known service type (or the "alert" marker) falls back
-                // to the coalesced full scan. The due check forces the
-                // full scan on the safety cadence - this is the only
-                // path that refreshes types nobody publishes about.
-                match changed.as_deref() {
-                    Some(c) if c != "alert" && !refresh_due => {
-                        refresh_one(&client, &inner, c).await;
+                // A message payload names the service type that changed.
+                // Timer-only wakeups perform no registry read until the
+                // safety deadline; otherwise every idle service performs a
+                // full scan twice per second.
+                match (
+                    refresh_action(changed.as_deref(), refresh_due),
+                    changed.as_deref(),
+                ) {
+                    (RefreshAction::Targeted, Some(service_type)) => {
+                        refresh_one(&client, &inner, service_type).await;
                     }
-                    _ => {
+                    (RefreshAction::Full, _) => {
                         refresh(&client, &inner).await;
                         last_refresh = Instant::now();
                     }
+                    (RefreshAction::None, _) | (RefreshAction::Targeted, None) => {}
                 }
             }
         });
@@ -594,6 +606,15 @@ mod tests {
             inner: Arc::new(RwLock::new(map)),
             local_ip: local_ip.into(),
         }
+    }
+
+    #[test]
+    fn refresh_action_skips_timer_only_wakeup() {
+        assert_eq!(refresh_action(None, false), RefreshAction::None);
+        assert_eq!(refresh_action(None, true), RefreshAction::Full);
+        assert_eq!(refresh_action(Some("auth"), false), RefreshAction::Targeted);
+        assert_eq!(refresh_action(Some("auth"), true), RefreshAction::Full);
+        assert_eq!(refresh_action(Some("alert"), false), RefreshAction::Full);
     }
 
     #[test]
