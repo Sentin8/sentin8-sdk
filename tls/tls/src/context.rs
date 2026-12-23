@@ -436,9 +436,14 @@ pub async fn context_middleware(
     // so the Host header is a raw IP, not a registered domain.
     // Without this bypass, the middleware would return 421 and captain
     // would kill the service for failing health checks.
-    let is_health = request.uri().path().ends_with("/health")
-        || request.uri().path() == "/v1/health"
-        || request.uri().path() == "/health";
+    //
+    // The bypass is the EXACT probe paths, never a suffix match: a proxied
+    // request such as `/proxy/bank8-ledger/v1/health` (an app BFF forwarding
+    // a service health check) also ends with `/health`, and a suffix match
+    // stripped the tenant headers the proxy had already injected - the BFF
+    // proxy then saw env_id=None and refused the session (application
+    // binding mismatch), so every console service tile read "degraded".
+    let is_health = request.uri().path() == "/v1/health" || request.uri().path() == "/health";
 
     let mapping = if is_health {
         // Return early with just the correlation ID - no host context.

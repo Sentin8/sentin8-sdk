@@ -84,6 +84,25 @@ fn echo_router(cache: MappingCache) -> Router {
                 axum::Json(serde_json::json!({ "headers": hdrs }))
             }),
         )
+        // The console's forwarded service health check: an app BFF path
+        // that ends in /health but is NOT the captain liveness probe.
+        .route(
+            "/proxy/bank8-ledger/v1/health",
+            get(|req: axum::extract::Request| async move {
+                let hdrs: Vec<(String, String)> = req
+                    .headers()
+                    .iter()
+                    .map(|(k, v)| {
+                        (
+                            k.as_str().to_string(),
+                            String::from_utf8_lossy(v.as_bytes()).to_string(),
+                        )
+                    })
+                    .filter(|(k, _)| k.starts_with("x-sentin8-"))
+                    .collect();
+                axum::Json(serde_json::json!({ "headers": hdrs }))
+            }),
+        )
         .layer(from_fn_with_state(state, context_middleware))
 }
 
@@ -210,6 +229,56 @@ async fn missing_host_returns_400() {
         .unwrap();
 
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+}
+
+/// A PROXIED health path keeps the injected tenant headers.
+///
+/// Regression: the bypass used to match `path.ends_with("/health")`, which
+/// also matched an app BFF's `/proxy/<service>/v1/health` - the forwarded
+/// service health check. The bypass stripped `X-Sentin8-*` on that path, so
+/// the BFF proxy saw `env_id = None` and refused the session with an
+/// application-binding mismatch: every console service tile read "degraded".
+/// The bypass is now the exact probe paths (`/v1/health`, `/health`).
+#[tokio::test]
+async fn proxied_health_path_keeps_tenant_headers() {
+    let cache = MappingCache::new();
+    cache.set(
+        "app.demo.ibank22475123.local.sentin8.dev",
+        app_mapping("app", "demo"),
+    );
+    let app = echo_router(cache);
+
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri("/proxy/bank8-ledger/v1/health")
+                .header("host", "app.demo.ibank22475123.local.sentin8.dev")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(response.status(), StatusCode::OK);
+    let headers = echo_headers(response).await;
+    let env_id = headers
+        .iter()
+        .find(|(k, _)| k == "x-sentin8-env-id")
+        .map(|(_, v)| v.clone());
+    assert_eq!(
+        env_id.as_deref(),
+        Some("11111111-1111-1111-1111-111111111111"),
+        "a proxied health path must keep its tenant headers: {headers:?}"
+    );
+    let app_id = headers
+        .iter()
+        .find(|(k, _)| k == "x-sentin8-app-id")
+        .map(|(_, v)| v.clone());
+    assert_eq!(
+        app_id.as_deref(),
+        Some("22222222-2222-2222-2222-222222222222"),
+        "a proxied health path must keep its app binding: {headers:?}"
+    );
 }
 
 /// Health endpoints bypass host resolution (captain probes hit IP:port) -
