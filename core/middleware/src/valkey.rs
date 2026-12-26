@@ -180,20 +180,14 @@ fn parse_host_port(url: &str) -> Result<(String, u16, i64), ValkeyError> {
 /// material minted by `make infra-tls` - found in `infra-tls` on the
 /// identity-dir miss.
 fn read_workload_pair(workload: &str) -> Result<(String, String), ValkeyError> {
-    let dir = std::env::var("SENTIN8_M2M_CREDENTIALS_DIR").unwrap_or_else(|_| {
-        let secrets =
-            std::env::var("SENTIN8_SECRETS_DIR").unwrap_or_else(|_| "../.run/secrets".into());
-        format!("{secrets}/m2m-credentials")
-    });
+    let dir = sentin8_config::m2m_credentials_dir();
     let base = workload.replace(['/', ':'], "_");
     let cert_path = std::path::Path::new(&dir).join(format!("{base}.crt"));
     let key_path = std::path::Path::new(&dir).join(format!("{base}.key"));
     let (cert_path, key_path) = if cert_path.is_file() && key_path.is_file() {
         (cert_path, key_path)
     } else {
-        let secrets =
-            std::env::var("SENTIN8_SECRETS_DIR").unwrap_or_else(|_| "../.run/secrets".into());
-        let infra = std::path::Path::new(&secrets).join("infra-tls");
+        let infra = std::path::Path::new(&sentin8_config::secrets_dir()).join("infra-tls");
         (
             infra.join(format!("{base}.crt")),
             infra.join(format!("{base}.key")),

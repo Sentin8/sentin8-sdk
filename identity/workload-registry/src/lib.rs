@@ -23,7 +23,7 @@
 //!
 //! Revocation: enroll (or the admin surface) sets `enabled=false`; every
 //! service observes it on its next TTL refresh and refuses the workload.
-//! A cache file persisted under `SENTIN8_RUN_DIR` covers a Valkey outage
+//! A cache file persisted under `{state_dir}/cache` covers a Valkey outage
 //! at boot (fail-open for ENROLLED workloads from the last known map,
 //! fail-closed for everything else).
 
@@ -284,17 +284,13 @@ async fn fetch_map(
     Ok(out)
 }
 
-/// Persist the map snapshot under `SENTIN8_RUN_DIR` - the boot-time Valkey
-/// outage fallback. Best-effort: a write failure only removes the outage
-/// fallback (the in-memory map still serves).
+/// Persist the map snapshot under `{state_dir}/cache` - the boot-time
+/// Valkey outage fallback. Best-effort: a write failure only removes the
+/// outage fallback (the in-memory map still serves).
 fn persist_cache_file(entries: &HashMap<String, WorkloadRecord>) {
-    let Some(run_dir) = std::env::var("SENTIN8_RUN_DIR")
-        .ok()
-        .filter(|s| !s.is_empty())
-    else {
-        return;
-    };
-    let path = std::path::Path::new(&run_dir).join("workload-registry.json");
+    let dir = sentin8_config::cache_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let path = std::path::Path::new(&dir).join("workload-registry.json");
     if let Ok(json) = serde_json::to_string(entries) {
         if let Err(e) = std::fs::write(&path, json) {
             tracing::debug!(error = %e, path = %path.display(), "workload-registry cache write failed");
@@ -304,8 +300,7 @@ fn persist_cache_file(entries: &HashMap<String, WorkloadRecord>) {
 
 /// Load the persisted snapshot (boot-time Valkey outage fallback).
 fn load_cache_file() -> Option<HashMap<String, WorkloadRecord>> {
-    let run_dir = std::env::var("SENTIN8_RUN_DIR").ok()?;
-    let path = std::path::Path::new(&run_dir).join("workload-registry.json");
+    let path = std::path::Path::new(&sentin8_config::cache_dir()).join("workload-registry.json");
     let json = std::fs::read_to_string(path).ok()?;
     serde_json::from_str(&json).ok()
 }
@@ -841,13 +836,9 @@ async fn fetch_exposure_map(
 
 /// Persist the snapshot for a boot-time Valkey outage (best-effort).
 fn persist_exposure_cache(entries: &HashMap<String, Exposure>) {
-    let Some(run_dir) = std::env::var("SENTIN8_RUN_DIR")
-        .ok()
-        .filter(|s| !s.is_empty())
-    else {
-        return;
-    };
-    let path = std::path::Path::new(&run_dir).join("tls-exposure.json");
+    let dir = sentin8_config::cache_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let path = std::path::Path::new(&dir).join("tls-exposure.json");
     if let Ok(json) = serde_json::to_string(entries) {
         if let Err(e) = std::fs::write(&path, json) {
             tracing::debug!(error = %e, path = %path.display(), "exposure cache write failed");
@@ -856,8 +847,7 @@ fn persist_exposure_cache(entries: &HashMap<String, Exposure>) {
 }
 
 fn load_exposure_cache() -> Option<HashMap<String, Exposure>> {
-    let run_dir = std::env::var("SENTIN8_RUN_DIR").ok()?;
-    let path = std::path::Path::new(&run_dir).join("tls-exposure.json");
+    let path = std::path::Path::new(&sentin8_config::cache_dir()).join("tls-exposure.json");
     let json = std::fs::read_to_string(path).ok()?;
     serde_json::from_str(&json).ok()
 }

@@ -199,7 +199,7 @@ Components:
 Minted server leaves persist to `{SENTIN8_SECRETS_DIR}/tls-certs/`
 (`{hostname}.crt` + `{hostname}.key`, 0700 dir / 0600 files - the same
 credential-custody discipline as the m2m workload pairs in
-`.run/secrets/m2m-credentials/`; the caller-custody half of Acme's
+`{state_dir}/secrets/m2m-credentials/`; the caller-custody half of Acme's
 `client_cert.issue` contract, applied to server leaves).
 
 ```mermaid

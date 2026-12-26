@@ -6,7 +6,7 @@
 //! Persisted server-leaf cache (DESIGN §6.5 of the crate README).
 //!
 //! Minted leaves are caller-custodied artifacts exactly like the workload
-//! client pairs in `.run/secrets/m2m-credentials/`: the resolver persists
+//! client pairs in `{state_dir}/secrets/m2m-credentials/`: the resolver persists
 //! every successfully minted server leaf to
 //! `{SENTIN8_SECRETS_DIR}/tls-certs/{hostname}.crt/.key` (0700 dir / 0600
 //! files) and pre-warms from that dir at boot, so a process restart or a
@@ -34,9 +34,7 @@ const DEFAULT_CACHE_MAX: usize = 256;
 /// pointed at production, and vice versa). Mirrors the m2m-credentials
 /// derivation (0700 dir holding private keys).
 pub fn tls_cert_cache_dir() -> PathBuf {
-    let secrets =
-        std::env::var("SENTIN8_SECRETS_DIR").unwrap_or_else(|_| "../.run/secrets".to_string());
-    let base = PathBuf::from(secrets).join("tls-certs");
+    let base = PathBuf::from(sentin8_config::secrets_dir()).join("tls-certs");
     PathBuf::from(sentin8_config::tls_cert_cache_dir_mode(
         &base.to_string_lossy(),
     ))
@@ -74,9 +72,7 @@ pub fn tls_cert_cache_max() -> usize {
 /// dir plus the shared platform dir, and no certificate is ever deleted to
 /// make a switch take effect.
 pub fn tls_cert_cache_platform_dir() -> PathBuf {
-    let secrets =
-        std::env::var("SENTIN8_SECRETS_DIR").unwrap_or_else(|_| "../.run/secrets".to_string());
-    let base = PathBuf::from(secrets).join("tls-certs");
+    let base = PathBuf::from(sentin8_config::secrets_dir()).join("tls-certs");
     PathBuf::from(sentin8_config::tls_cert_cache_dir_mode(&base.to_string_lossy()))
         .parent()
         .map(|p| p.join("platform"))

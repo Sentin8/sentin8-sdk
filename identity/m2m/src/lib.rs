@@ -512,11 +512,7 @@ pub fn try_platform_ca_path() -> Option<String> {
 /// 0600 files - the directory holds the workload PRIVATE KEYS, so the
 /// read/write paths fail-closed on loose permissions.
 fn identity_dir() -> String {
-    std::env::var("SENTIN8_M2M_CREDENTIALS_DIR").unwrap_or_else(|_| {
-        let secrets =
-            std::env::var("SENTIN8_SECRETS_DIR").unwrap_or_else(|_| "../.run/secrets".into());
-        format!("{secrets}/m2m-credentials")
-    })
+    sentin8_config::m2m_credentials_dir()
 }
 
 /// Persist issued certificate/key PEMs under the identity dir

@@ -118,20 +118,45 @@ pub fn port_pool_high() -> u16 {
     port_pool_low() + PORT_POOL_COUNT - 1
 }
 
-// ── FHS paths (Debian packaging) ───────────────────────────────────────
+// ── Runtime, log, and state paths (PATHCONV-1, group DESIGN §3.5) ──────
 //
-// These helpers resolve the FHS-conventional directories used by the
-// packaged (`.deb`) deployment, overridable via env vars for dev builds.
+// The helpers resolve the conventional directories for both layouts. The
+// packaged (`.deb`) deployment sets the FHS paths explicitly in
+// `/etc/sentin8/sentin8.env` (the systemd unit's StateDirectory /
+// LogsDirectory / RuntimeDirectory own them); a development tree gets the
+// conventional per-user layout with no `.run` catch-all:
 //
-// | env var                  | default (prod)      | dev fallback        |
-// |--------------------------|----------------------|---------------------|
-// | `SENTIN8_CONFIG_DIR`     | `/etc/sentin8`       | (unset - unused)    |
-// | `SENTIN8_STATE_DIR`      | `/var/lib/sentin8`   | (unset - unused)    |
-// | `SENTIN8_LOG_DIR`        | `/var/log/sentin8`   | `.run/logs`         |
-// | `SENTIN8_RUN_DIR`        | `/run/sentin8`       | `.run`              |
+// | env var                     | dev default (unset)                          | prod (explicit) |
+// |-----------------------------|----------------------------------------------|-----------------|
+// | `SENTIN8_STATE_DIR`         | `$HOME/.sentin8`                             | `/var/lib/sentin8` |
+// | `SENTIN8_SECRETS_DIR`       | `{state_dir}/secrets`                        | `/var/lib/sentin8/secrets` |
+// | `SENTIN8_M2M_CREDENTIALS_DIR` | `{secrets_dir}/m2m-credentials`            | `/var/lib/sentin8/secrets/m2m-credentials` |
+// | `SENTIN8_LOG_DIR`           | `{tree}/logs` (else `{state_dir}/logs`)      | `/var/log/sentin8` |
+// | `SENTIN8_RUN_DIR`           | `${XDG_RUNTIME_DIR}/sentin8`, else `{tree}/tmp/sentin8` | `/run/sentin8` |
+// | `SENTIN8_CONFIG_DIR`        | (unset - the tree `.env`)                    | `/etc/sentin8` |
 
-// The helpers resolve the packaged deployment's FHS-conventional
-// directories, overridable via env vars for dev builds.
+/// The user's home directory (`$HOME`), or `.` when it is unset.
+fn home_dir() -> std::path::PathBuf {
+    std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+}
+
+/// The development tree root, discovered by IDENTITY - a directory holding
+/// both the operator `.env` and the `sentin8/` group folder - walking up
+/// from the current directory. `None` in a single-repo or packaged layout.
+fn dev_tree_root() -> Option<std::path::PathBuf> {
+    let mut dir = std::env::current_dir().ok()?;
+    loop {
+        if dir.join(".env").is_file() && dir.join("sentin8").is_dir() {
+            return Some(dir);
+        }
+        if !dir.pop() {
+            return None;
+        }
+    }
+}
 
 /// Configuration directory - `/etc/sentin8` in production (overridable via
 /// `SENTIN8_CONFIG_DIR`). Holds `sentin8.env`, `sentin8.toml`, per-vertical
@@ -140,23 +165,70 @@ pub fn config_dir() -> String {
     std::env::var("SENTIN8_CONFIG_DIR").unwrap_or_else(|_| "/etc/sentin8".to_string())
 }
 
-/// Stateful data directory - `/var/lib/sentin8` in production (overridable via
-/// `SENTIN8_STATE_DIR`). Holds TLS certs, storage adapter root, captain state.
+/// Stateful data directory - `$HOME/.sentin8` in development, `/var/lib/sentin8`
+/// in a packaged deployment (which sets `SENTIN8_STATE_DIR`). Holds the TLS
+/// material, secrets, storage adapter root, and captain state.
 pub fn state_dir() -> String {
-    std::env::var("SENTIN8_STATE_DIR").unwrap_or_else(|_| "/var/lib/sentin8".to_string())
+    std::env::var("SENTIN8_STATE_DIR")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| home_dir().join(".sentin8").to_string_lossy().into_owned())
 }
 
-/// Log directory - `/var/log/sentin8` in production (overridable via
-/// `SENTIN8_LOG_DIR`). Defaults to `.run/logs` for dev builds (relative).
+/// Secrets directory - `{state_dir}/secrets` unless `SENTIN8_SECRETS_DIR`
+/// overrides. Holds the CA chain copies, infra TLS material, and the
+/// per-workload M2M client certificates.
+pub fn secrets_dir() -> String {
+    std::env::var("SENTIN8_SECRETS_DIR")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| format!("{}/secrets", state_dir()))
+}
+
+/// M2M credential directory - `{secrets_dir}/m2m-credentials` unless
+/// `SENTIN8_M2M_CREDENTIALS_DIR` overrides.
+pub fn m2m_credentials_dir() -> String {
+    std::env::var("SENTIN8_M2M_CREDENTIALS_DIR")
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| format!("{}/m2m-credentials", secrets_dir()))
+}
+
+/// Log directory - `{tree}/logs` in a development tree (gitignored),
+/// `{state_dir}/logs` when no tree is present, or `SENTIN8_LOG_DIR` when
+/// set (the packaged deployment sets `/var/log/sentin8`).
 pub fn log_dir() -> String {
-    std::env::var("SENTIN8_LOG_DIR").unwrap_or_else(|_| ".run/logs".to_string())
+    if let Ok(v) = std::env::var("SENTIN8_LOG_DIR") {
+        if !v.is_empty() {
+            return v;
+        }
+    }
+    match dev_tree_root() {
+        Some(root) => root.join("logs").to_string_lossy().into_owned(),
+        None => format!("{}/logs", state_dir()),
+    }
 }
 
-/// Runtime (PID/socket) directory - `/run/sentin8` in production (overridable
-/// via `SENTIN8_RUN_DIR`). Defaults to `.run` for dev builds (relative).
-/// `/run` is a tmpfs in Debian, so PID files do not survive reboot.
+/// Runtime (PID / control socket) directory - `${XDG_RUNTIME_DIR}/sentin8`
+/// when the session provides one, else `{tree}/tmp/sentin8` in a
+/// development tree, else `{state_dir}/tmp`; `SENTIN8_RUN_DIR` overrides
+/// (the packaged deployment sets `/run/sentin8`, a tmpfs).
 pub fn run_dir() -> String {
-    std::env::var("SENTIN8_RUN_DIR").unwrap_or_else(|_| ".run".to_string())
+    if let Ok(v) = std::env::var("SENTIN8_RUN_DIR") {
+        if !v.is_empty() {
+            return v;
+        }
+    }
+    if let Some(xdg) = std::env::var_os("XDG_RUNTIME_DIR").filter(|v| !v.is_empty()) {
+        return std::path::PathBuf::from(xdg)
+            .join("sentin8")
+            .to_string_lossy()
+            .into_owned();
+    }
+    match dev_tree_root() {
+        Some(root) => root.join("tmp").join("sentin8").to_string_lossy().into_owned(),
+        None => format!("{}/tmp", state_dir()),
+    }
 }
 
 /// TLS state directory - `{state_dir()}/tls`. Holds the Acme CA + service certs.
@@ -364,6 +436,13 @@ pub fn storage_dir() -> String {
 /// Captain state directory - `{state_dir()}/captain`.
 pub fn captain_state_dir() -> String {
     format!("{}/captain", state_dir())
+}
+
+/// Persisted cache directory - `{state_dir()}/cache`. Holds the boot-time
+/// Valkey-outage snapshots (workload registry, certificate exposure map) -
+/// durable across a restart, unlike the tmpfs runtime dir.
+pub fn cache_dir() -> String {
+    format!("{}/cache", state_dir())
 }
 
 /// Path to the captain PID file - `{run_dir()}/captain.pid`.

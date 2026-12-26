@@ -158,16 +158,9 @@ fn dsn_has_password(url: &str) -> bool {
 }
 
 /// The m2m identity dir - the same resolution `sentin8_m2m` uses
-/// (`SENTIN8_M2M_CREDENTIALS_DIR`, else `{SENTIN8_SECRETS_DIR}/m2m-
-/// credentials`).
+/// (`SENTIN8_M2M_CREDENTIALS_DIR`, else `{state_dir}/secrets/m2m-credentials`).
 fn m2m_identity_dir() -> PathBuf {
-    std::env::var("SENTIN8_M2M_CREDENTIALS_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| {
-            let secrets =
-                std::env::var("SENTIN8_SECRETS_DIR").unwrap_or_else(|_| "../.run/secrets".into());
-            PathBuf::from(secrets).join("m2m-credentials")
-        })
+    PathBuf::from(crate::m2m_credentials_dir())
 }
 
 /// Resolve the client pair for a connecting ROLE (group DESIGN.md §3.2).
@@ -201,8 +194,7 @@ fn workload_pair_for_role(role: &str) -> Result<(String, String), String> {
             .replace(['/', ':'], "_")
     };
     let id_dir = m2m_identity_dir();
-    let secrets = std::env::var("SENTIN8_SECRETS_DIR").unwrap_or_else(|_| "../.run/secrets".into());
-    let infra = Path::new(&secrets).join("infra-tls");
+    let infra = Path::new(&crate::secrets_dir()).join("infra-tls");
     for dir in [id_dir, infra] {
         let cert_path = dir.join(format!("{base}.crt"));
         let key_path = dir.join(format!("{base}.key"));
@@ -235,8 +227,8 @@ fn platform_ca_path() -> String {
             }
         }
     }
-    if let Ok(secrets) = std::env::var("SENTIN8_SECRETS_DIR") {
-        let chain = Path::new(&secrets).join("acme-ca/root-ca.crt");
+    {
+        let chain = Path::new(&crate::secrets_dir()).join("acme-ca/root-ca.crt");
         if chain.is_file() {
             return chain.display().to_string();
         }
