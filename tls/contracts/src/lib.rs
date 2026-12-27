@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 /// Certificate exposure of a hostname: who may serve its TLS leaf
-/// (CERTENV-2). The fleet declares it, the domain map records it, and the
+/// (`sentin8-tls` README §6.5). The fleet declares it, the domain map records it, and the
 /// TLS resolver reads it to decide whether a cached platform-CA leaf is
 /// still eligible for the hostname.
 ///
@@ -73,7 +73,7 @@ pub struct Mapping {
     /// Developer-provided backend URL for app hostnames (app metadata).
     pub backend_url: Option<String>,
     /// Certificate exposure the fleet declared for this hostname
-    /// (CERTENV-2). Absent on an older answer means [`Exposure::Internal`],
+    /// (`sentin8-tls` README §6.5). Absent on an older answer means [`Exposure::Internal`],
     /// the fail-safe default.
     #[serde(default)]
     pub exposure: Exposure,
@@ -162,7 +162,7 @@ mod tests {
         assert_eq!(back, m);
     }
 
-    /// CERTENV-2: the exposure rides the mapping wire contract, and an
+    /// The exposure rides the mapping wire contract, and an
     /// answer from an older peer that omits it decodes as the fail-safe
     /// `Internal`.
     #[test]

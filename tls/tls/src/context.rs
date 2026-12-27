@@ -182,7 +182,7 @@ impl HostContextResolver {
     }
 
     /// Read the already-known exposure of `hostname` WITHOUT I/O
-    /// (CERTENV-2): the platform-plane static pattern is internal by
+    /// (README §6.5): the platform-plane static pattern is internal by
     /// construction, and a resolved mapping carries the exposure the Sys
     /// owner API answered. `None` means "not known yet" - the caller
     /// decides whether to warm the cache.
@@ -199,7 +199,7 @@ impl HostContextResolver {
     }
 
     /// Resolve `hostname` through the owner API and return its exposure
-    /// (CERTENV-2). Used by the cert resolver's detached warm task to
+    /// (README §6.5). Used by the cert resolver's detached warm task to
     /// populate the cache so the NEXT handshake can enforce the gate.
     pub async fn resolve_exposure(&self, hostname: &str) -> Option<Exposure> {
         self.resolve(hostname).await.map(|m| m.exposure)
@@ -246,7 +246,7 @@ impl HostContextResolver {
                     .and_then(|s| Uuid::parse_str(&s).ok())
                     .unwrap_or(SYSTEM_ENV_ID);
                 let application_id = parse("app_id").and_then(|s| Uuid::parse_str(&s).ok());
-                // CERTENV-2: the fleet's certificate exposure for the
+                // README §6.5: the fleet's certificate exposure for the
                 // hostname rides the same answer. An older Sys that omits
                 // it decodes as `Internal` (fail-safe).
                 let exposure = parse("exposure")
@@ -385,7 +385,7 @@ fn static_platform_mapping(hostname: &str) -> Option<Mapping> {
         env_id: SYSTEM_ENV_ID,
         application_id: None,
         backend_url: None,
-        // The platform plane is internal by construction (CERTPLANE-1):
+        // The platform plane is internal by construction:
         // the fleet's own dial targets never leave the platform CA.
         exposure: Exposure::Internal,
         created_at: now,

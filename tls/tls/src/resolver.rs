@@ -355,7 +355,7 @@ impl Sentin8TlsBuilder {
         //     cache miss → Sys `GET /v1/resolve/hostname` with this
         //     service's cert-bound `{dash}-tls` M2M workload. Its answer is
         //     also the fleet-ownership oracle for the cert resolver's
-        //     on-demand mint gate (SNIGATE-1, README §5).
+        //     on-demand mint gate (README §5).
         let host_context_resolver = HostContextResolver::new(cache.clone(), &self.service_identity);
 
         let cert_resolver = Arc::new(

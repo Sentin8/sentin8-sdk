@@ -642,7 +642,7 @@ pub fn service_scope_namespace(service_type: &str) -> String {
 // ── Domain derivation ────────────────────────────────────────────────────
 
 /// Built-in local hostname forms that need no fleet registration
-/// (SNIGATE-1): `localhost` and `*.localhost`, `*.local`, and RFC 1918 /
+/// (group `DESIGN.md` §7): `localhost` and `*.localhost`, `*.local`, and RFC 1918 /
 /// loopback IPv4 literals. The single predicate shared by acme's order
 /// classification and the TLS resolver's fleet-ownership gate.
 ///
@@ -667,7 +667,7 @@ pub fn is_builtin_local(domain: &str) -> bool {
 
 /// Whether `hostname` lies inside the fleet's own domain namespace - the
 /// configured fleet root `fleet_domain` (see [`Sentin8Config::domain`]) or
-/// a built-in local form (SNIGATE-1, PXYSUFFIX-1). This is the coarse,
+/// a built-in local form (group `DESIGN.md` §7). This is the coarse,
 /// zero-I/O half of the one-domain-per-fleet rule: a foreign suffix (a
 /// stale campaign SNI, a scanner name) is never served and never minted
 /// for. `fleet_domain` is passed explicitly so a service configured with a
@@ -2202,8 +2202,8 @@ mod tests {
         assert_eq!(org.auth_subdomain(), "auth.ops.acme.com");
     }
 
-    /// SNIGATE-1 / PXYSUFFIX-1: the fleet-ownership predicate is exact
-    /// about the root it is handed - it never reads the process env.
+    /// The fleet-ownership predicate is exact about the root it is handed -
+    /// it never reads the process env.
     #[test]
     fn fleet_hostname_is_scoped_to_the_configured_root() {
         assert!(is_fleet_hostname(

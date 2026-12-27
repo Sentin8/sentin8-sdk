@@ -81,7 +81,7 @@ pub fn tls_cert_cache_platform_dir() -> PathBuf {
     .unwrap_or_else(|| base.join("platform"))
 }
 
-/// Who signed a cached leaf - the leaf's serving class (CERTENV-2).
+/// Who signed a cached leaf - the leaf's serving class (README §6.5).
 ///
 /// A platform-CA leaf is eligible only while the hostname's declared
 /// exposure is `internal`; an upstream leaf is eligible under either
@@ -98,7 +98,7 @@ pub enum LeafClass {
 
 impl LeafClass {
     /// Whether a leaf of this class may serve a hostname declared with the
-    /// given exposure (CERTENV-2).
+    /// given exposure (README §6.5).
     ///
     /// One-directional on purpose: a platform-CA leaf is trusted only by a
     /// fleet that installed the platform root, so it must not answer a
@@ -128,7 +128,7 @@ impl LeafClass {
 /// for a certificate it already has. This reads exactly one pair, so a resolve
 /// miss costs two file reads rather than a mint.
 ///
-/// CERTENV-2: the exposure-gated read is [`read_leaf_for`]; this one is the
+/// The exposure-gated read is [`read_leaf_for`]; this one is the
 /// class-blind read kept for callers that only check disk presence.
 pub fn read_leaf(hostname: &str) -> Option<(Vec<u8>, Vec<u8>)> {
     let safe = cache_file_stem(hostname);
@@ -143,7 +143,7 @@ pub fn read_leaf(hostname: &str) -> Option<(Vec<u8>, Vec<u8>)> {
 }
 
 /// Read the cached leaf pair for `hostname` only when its class may serve
-/// the declared `exposure` (CERTENV-2).
+/// the declared `exposure` (README §6.5).
 ///
 /// Both directories are consulted: an exposure flip leaves the previous
 /// class's leaf on disk, so a host that moved `internal -> external` finds
@@ -213,7 +213,7 @@ pub fn persist_leaf_pair(hostname: &str, cert_pem: &[u8], key_pem: &[u8]) {
 }
 
 /// One cached hostname found by [`scan_cache`]: the original hostname, the
-/// resolved pair paths, and who signed the leaf (CERTENV-2).
+/// resolved pair paths, and who signed the leaf (README §6.5).
 #[derive(Debug)]
 pub struct CachedLeaf {
     /// The served SNI hostname the pair was minted for.
@@ -233,7 +233,7 @@ pub struct CachedLeaf {
 /// pair costs one stat+delete, never a broken serve. Returns the loadable
 /// pairs in mtime order; the caller parses + registers them.
 ///
-/// CERTENV-2: each leaf carries its [`LeafClass`]. Pre-warm registers both
+/// README §6.5: each leaf carries its [`LeafClass`]. Pre-warm registers both
 /// classes and the SERVE path picks the eligible one from the hostname's
 /// declared exposure - so a stale platform-CA leaf stays on disk (never
 /// deleted on an exposure flip) but stops answering an `external` host.
@@ -338,7 +338,7 @@ pub fn scan_cache() -> Vec<CachedLeaf> {
 /// conservative choice (it can never leak into the always-scanned platform
 /// dir).
 ///
-/// CERTENV-2: the resolver also reads it at SERVE time - a platform-CA leaf
+/// README §6.5: the resolver also reads it at SERVE time - a platform-CA leaf
 /// is served only while the hostname's declared exposure is `internal`.
 pub(crate) fn leaf_is_platform_signed(cert_pem: &[u8]) -> bool {
     const MARKER: &str = "Sentin8:ACME";
@@ -674,7 +674,7 @@ mod tests {
         ));
     }
 
-    /// CERTENV-2: the eligibility rule is one-directional. A platform-CA
+    /// README §6.5: the eligibility rule is one-directional. A platform-CA
     /// leaf must never answer a hostname declared `external` (an unmanaged
     /// browser does not trust the platform root); an upstream leaf is
     /// publicly trusted and stays valid whatever the declaration says.
@@ -687,7 +687,7 @@ mod tests {
         assert!(LeafClass::Upstream.serves(Exposure::Internal));
     }
 
-    /// CERTENV-2: a platform-CA leaf minted while the host was internal is
+    /// README §6.5: a platform-CA leaf minted while the host was internal is
     /// NOT served once the host is declared external, and NOTHING is
     /// deleted - flipping back finds the same file.
     #[test]
@@ -737,7 +737,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// CERTENV-2: scan_cache reports each leaf's class so pre-warm can
+    /// README §6.5: scan_cache reports each leaf's class so pre-warm can
     /// register both without deleting the ineligible one.
     #[test]
     fn scan_cache_reports_leaf_class() {

@@ -170,7 +170,7 @@ Components:
   pruned on insert so the per-SNI negative cache stays bounded
   (the SNI key space is client-controlled and must never accumulate
   unpruned for the process lifetime).
-- **Only a fleet-owned hostname triggers an on-demand mint (SNIGATE-1).**
+- **Only a fleet-owned hostname triggers an on-demand mint.**
   The SNI is client-controlled, so an undeclared name reaching a listener
   must not cause an Acme order. A name is eligible when it is a built-in
   local form, a hostname inside the service's configured `SENTIN8_DOMAIN`
@@ -241,7 +241,7 @@ flowchart TD
   is client-controlled; prewarm loads at most `SENTIN8_TLS_CERT_CACHE_MAX`
   hostnames (default 256, newest-mtime first) and deletes expired pairs on
   load, so a public listener cannot accumulate unbounded files.
-- **A leaf serves only the exposure class it was minted for (CERTENV-2).**
+- **A leaf serves only the exposure class it was minted for.**
   Each cached leaf carries its class - `platform` (platform-CA signed) or
   `upstream` (public CA signed) - and the serve path compares it with the
   hostname's declared exposure, carried on the `Mapping` the host-context

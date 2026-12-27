@@ -45,7 +45,7 @@ const CERT_FETCH_WAIT_S: u64 = 90;
 pub struct WildcardCertResolver {
     /// hostname → (leaf, class) (exact match, e.g. `www.example.com`). The
     /// class records WHO signed the leaf so the serve path can enforce
-    /// exposure eligibility (CERTENV-2).
+    /// exposure eligibility (README §6.5).
     exact: Arc<RwLock<HashMap<String, ServedLeaf>>>,
     /// parent domain → (leaf, class) (wildcard, e.g. `example.com` for
     /// `*.example.com`).
@@ -59,7 +59,7 @@ pub struct WildcardCertResolver {
     /// Hostnames that recently failed ACME fetch, with the unix timestamp
     /// of the failure. Used to avoid retrying within the backoff window.
     failed: Arc<RwLock<HashMap<String, std::time::Instant>>>,
-    /// Fleet-ownership oracle (SNIGATE-1, README §5): the Sys owner API
+    /// Fleet-ownership oracle (README §5): the Sys owner API
     /// (`GET /v1/resolve/hostname` via the embedding service's `{dash}-tls`
     /// identity). `None` in tests/standalone resolvers - then only the
     /// zero-I/O `is_builtin_local` / `is_fleet_hostname` predicate gates a
@@ -72,7 +72,7 @@ pub struct WildcardCertResolver {
     /// on the process environment.
     fleet_domain: String,
     /// Hostnames whose exposure warm-up task is already running
-    /// (CERTENV-2): bounds one detached lookup per hostname while the
+    /// (README §6.5): bounds one detached lookup per hostname while the
     /// answer is unknown, so a Sys outage cannot spawn a task per
     /// handshake.
     warming: Arc<RwLock<std::collections::HashSet<String>>>,
@@ -148,7 +148,7 @@ impl WildcardCertResolver {
     }
 
     /// Set the fleet root domain the on-demand mint gate compares against
-    /// (SNIGATE-1, README §5). The embedding service passes its configured
+    /// (README §5). The embedding service passes its configured
     /// `SENTIN8_DOMAIN` so the gate never depends on the process
     /// environment.
     pub fn with_fleet_domain(mut self, domain: impl Into<String>) -> Self {
@@ -156,7 +156,7 @@ impl WildcardCertResolver {
         self
     }
 
-    /// Attach the fleet-ownership oracle (SNIGATE-1, README §5). Without
+    /// Attach the fleet-ownership oracle (README §5). Without
     /// it only the zero-I/O built-in-local / configured-domain predicate
     /// gates an on-demand mint; with it a tenant or app hostname that
     /// the Sys owner API resolves is also eligible.
@@ -186,7 +186,7 @@ impl WildcardCertResolver {
             .map_err(|e| format!("unsupported key type for {hostname}: {e}"))?;
 
         let certified_key = Arc::new(CertifiedKey::new(cert_chain, signing_key));
-        // CERTENV-2: the class comes from WHO signed the leaf, so the serve
+        // README §6.5: the class comes from WHO signed the leaf, so the serve
         // path can refuse a platform-CA leaf for a hostname declared
         // external. A platform leaf never replaces an already-loaded
         // upstream leaf: the upstream one is valid under either exposure.
@@ -226,15 +226,15 @@ impl WildcardCertResolver {
         Ok(())
     }
 
-    /// The exposure known for `hostname` without any I/O (CERTENV-2):
+    /// The exposure known for `hostname` without any I/O (README §6.5):
     /// `None` when the host-context cache has no answer yet.
     fn known_exposure(&self, hostname: &str) -> Option<Exposure> {
         self.hosts.as_ref()?.cached_exposure(hostname)
     }
 
-    /// Kick a DETACHED exposure lookup for `hostname` (CERTENV-2). Runs on
+    /// Kick a DETACHED exposure lookup for `hostname` (README §6.5). Runs on
     /// the blocking pool for the same reason the cert fetch does
-    /// (WAITSTARVE-1): the handshake path must not block a runtime worker
+    /// (README §6): the handshake path must not block a runtime worker
     /// on a network call. Bounded to one task per hostname while the answer
     /// is unknown, so a Sys outage cannot spawn a task per handshake.
     fn warm_exposure(&self, hostname: &str) {
@@ -303,7 +303,7 @@ impl ResolvesServerCert for WildcardCertResolver {
     fn resolve(&self, client_hello: rustls::server::ClientHello) -> Option<Arc<CertifiedKey>> {
         let sni: &str = client_hello.server_name()?;
 
-        // CERTENV-2: the hostname's declared exposure decides WHICH cached
+        // README §6.5: the hostname's declared exposure decides WHICH cached
         // leaf is eligible - a platform-CA leaf must not answer a hostname
         // the fleet declared `external` (an unmanaged browser does not trust
         // the platform root). Unknown exposure serves what is cached and
@@ -478,7 +478,7 @@ impl ResolvesServerCert for WildcardCertResolver {
                 // `request_cert_from_acme` (3 s connect / 10 s total) - a
                 // hung Acme cannot hold a worker thread.
                 let fetched = tokio::runtime::Handle::current().block_on(async move {
-                    // Fleet-ownership gate (SNIGATE-1, README §5): the SNI
+                    // Fleet-ownership gate (README §5): the SNI
                     // is client-controlled, so an undeclared name must never
                     // cause an Acme order. Refused BEFORE any Acme round trip.
                     if !mint_allowed(hosts.as_ref(), &fleet_domain, &fetch_hostname).await {
@@ -595,7 +595,7 @@ impl ResolvesServerCert for WildcardCertResolver {
     }
 }
 
-/// Why an on-demand mint did not produce a leaf (SNIGATE-1).
+/// Why an on-demand mint did not produce a leaf.
 enum MintFailure {
     /// The hostname is not a fleet hostname (an arbitrary SNI). Refused
     /// before any Acme round trip; the negative cache is NOT armed.
@@ -604,8 +604,8 @@ enum MintFailure {
     Acme(String),
 }
 
-/// Whether an on-demand mint for `hostname` is allowed (SNIGATE-1,
-/// README §5): the name must be a fleet hostname. The zero-I/O
+/// Whether an on-demand mint for `hostname` is allowed (README §5): the
+/// name must be a fleet hostname. The zero-I/O
 /// `is_builtin_local` / `is_fleet_hostname` predicate runs first; a name
 /// inside the configured `fleet_domain` namespace passes immediately.
 /// A hostname outside it (e.g. a custom org/app domain, or an arbitrary
@@ -1107,7 +1107,7 @@ mod resolve_key_tests {
 mod mint_gate_tests {
     use super::mint_allowed;
 
-    /// SNIGATE-1 (README §5): the SNI is client-controlled, so an on-demand
+    /// README §5: the SNI is client-controlled, so an on-demand
     /// mint must be refused for a hostname the fleet does not own. With no
     /// Sys oracle (standalone/test resolver) only the zero-I/O predicate
     /// gates: the configured fleet root and the built-in local forms pass.
@@ -1144,7 +1144,7 @@ mod mint_gate_tests {
 
 #[cfg(test)]
 mod exposure_gate_tests {
-    //! CERTENV-2: a cached platform-CA leaf must not answer a hostname the
+    //! README §6.5: a cached platform-CA leaf must not answer a hostname the
     //! fleet declared `external`. The class is stored with each leaf, so the
     //! serve path can refuse the ineligible one without deleting anything.
 
