@@ -37,6 +37,7 @@ fn platform_mapping(service: &str) -> Mapping {
         env_id: uuid::Uuid::parse_str("00000000-0000-0000-0000-000000000002").unwrap(),
         application_id: None,
         backend_url: None,
+        exposure: sentin8_tls_contracts::Exposure::Internal,
         created_at: chrono::Utc::now(),
         updated_at: chrono::Utc::now(),
     }
@@ -54,6 +55,7 @@ fn app_mapping(app: &str, env: &str) -> Mapping {
             uuid::Uuid::parse_str("22222222-2222-2222-2222-222222222222").unwrap(),
         ),
         backend_url: None,
+        exposure: sentin8_tls_contracts::Exposure::Internal,
         created_at: chrono::Utc::now(),
         updated_at: chrono::Utc::now(),
     }

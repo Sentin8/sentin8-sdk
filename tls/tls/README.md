@@ -170,6 +170,18 @@ Components:
   pruned on insert so the per-SNI negative cache stays bounded
   (the SNI key space is client-controlled and must never accumulate
   unpruned for the process lifetime).
+- **Only a fleet-owned hostname triggers an on-demand mint (SNIGATE-1).**
+  The SNI is client-controlled, so an undeclared name reaching a listener
+  must not cause an Acme order. A name is eligible when it is a built-in
+  local form, a hostname inside the service's configured `SENTIN8_DOMAIN`
+  root (which covers the platform plane and every tenant hostname under
+  it), or a custom org/app hostname the Sys owner API resolves
+  (`GET /v1/resolve/hostname`). Anything else returns `None` (handshake
+  refused) with no Acme round trip, and no negative-cache entry is
+  consumed for it. The gate reuses the embedding service's `{service}-tls`
+  identity and the same Sys answer the host-context resolver caches, so an
+  env or app created after boot resolves within one TTL. A leaf already in
+  the resolver is served from memory and never re-fetched.
 - **Optional client auth with `allow_unauthenticated`.** Client
   certificate-binding (RFC 8705 `cnf`) must not break public clients
   (browsers, CLI sign-in). The listener *requests* a client cert and
@@ -229,6 +241,18 @@ flowchart TD
   is client-controlled; prewarm loads at most `SENTIN8_TLS_CERT_CACHE_MAX`
   hostnames (default 256, newest-mtime first) and deletes expired pairs on
   load, so a public listener cannot accumulate unbounded files.
+- **A leaf serves only the exposure class it was minted for (CERTENV-2).**
+  Each cached leaf carries its class - `platform` (platform-CA signed) or
+  `upstream` (public CA signed) - and the serve path compares it with the
+  hostname's declared exposure, carried on the `Mapping` the host-context
+  resolver already fetches from Sys (`GET /v1/resolve/hostname`). A
+  platform-CA leaf is never served for a hostname declared `external` (an
+  unmanaged browser does not trust the platform root); an upstream leaf is
+  publicly trusted and serves either declaration. **Nothing is deleted on
+  an exposure flip:** the ineligible leaf stays on disk, so flipping back
+  finds it immediately, and the on-demand path mints the other class into
+  its own directory (`platform/` vs `{env}/`). An unknown exposure serves
+  what is cached and starts a detached lookup; the next handshake enforces.
 
 ## 6. Internal Implementation & Invariants (Private Design)
 

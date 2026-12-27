@@ -351,10 +351,18 @@ impl Sentin8TlsBuilder {
             ))
         };
 
-        let cert_resolver = Arc::new(WildcardCertResolver::empty(
-            config.acme_directory_url.clone(),
-            discovery.clone(),
-        ));
+        // 2c. Build the host-context resolver FIRST - DATABASE-FREE :
+        //     cache miss → Sys `GET /v1/resolve/hostname` with this
+        //     service's cert-bound `{dash}-tls` M2M workload. Its answer is
+        //     also the fleet-ownership oracle for the cert resolver's
+        //     on-demand mint gate (SNIGATE-1, README §5).
+        let host_context_resolver = HostContextResolver::new(cache.clone(), &self.service_identity);
+
+        let cert_resolver = Arc::new(
+            WildcardCertResolver::empty(config.acme_directory_url.clone(), discovery.clone())
+                .with_fleet_domain(config.sentin8_domain.clone())
+                .with_hosts(host_context_resolver.clone()),
+        );
 
         // 2a. Pre-warm the persisted leaf cache (README §6.5): a
         //     LOCAL DISK READ ONLY - no Acme/Storage dependency on the boot
@@ -402,11 +410,6 @@ impl Sentin8TlsBuilder {
                 }
             }
         }
-
-        // 3. Build the host-context resolver - DATABASE-FREE :
-        //    cache miss → Sys `GET /v1/resolve/hostname` with this
-        //    service's cert-bound `{dash}-tls` M2M workload.
-        let host_context_resolver = HostContextResolver::new(cache.clone(), &self.service_identity);
 
         Ok(Sentin8Tls {
             config,

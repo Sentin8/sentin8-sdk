@@ -16,6 +16,7 @@ use base64::Engine;
 use parking_lot::RwLock;
 use rustls::server::ResolvesServerCert;
 use rustls::sign::CertifiedKey;
+use sentin8_tls_contracts::Exposure;
 
 /// Backoff duration (seconds) before retrying a failed ACME fetch for the
 /// same hostname. Prevents infinite retry loops when the ACME server is
@@ -42,10 +43,13 @@ const CERT_FETCH_WAIT_S: u64 = 90;
 /// cached cert. This avoids pre-warming all certs at startup - each
 /// service only fetches certs for hostnames it actually serves.
 pub struct WildcardCertResolver {
-    /// hostname → CertifiedKey (exact match, e.g. `www.example.com`)
-    exact: Arc<RwLock<HashMap<String, Arc<CertifiedKey>>>>,
-    /// parent domain → CertifiedKey (wildcard, e.g. `example.com` for `*.example.com`)
-    wildcard: Arc<RwLock<HashMap<String, Arc<CertifiedKey>>>>,
+    /// hostname → (leaf, class) (exact match, e.g. `www.example.com`). The
+    /// class records WHO signed the leaf so the serve path can enforce
+    /// exposure eligibility (CERTENV-2).
+    exact: Arc<RwLock<HashMap<String, ServedLeaf>>>,
+    /// parent domain → (leaf, class) (wildcard, e.g. `example.com` for
+    /// `*.example.com`).
+    wildcard: Arc<RwLock<HashMap<String, ServedLeaf>>>,
     /// Acme directory URL (static fallback when discovery has no acme).
     acme_url: String,
     /// Service discovery handle for resolving acme dynamically.
@@ -55,6 +59,38 @@ pub struct WildcardCertResolver {
     /// Hostnames that recently failed ACME fetch, with the unix timestamp
     /// of the failure. Used to avoid retrying within the backoff window.
     failed: Arc<RwLock<HashMap<String, std::time::Instant>>>,
+    /// Fleet-ownership oracle (SNIGATE-1, README §5): the Sys owner API
+    /// (`GET /v1/resolve/hostname` via the embedding service's `{dash}-tls`
+    /// identity). `None` in tests/standalone resolvers - then only the
+    /// zero-I/O `is_builtin_local` / `is_fleet_hostname` predicate gates a
+    /// fetch. An on-demand mint is refused for a hostname the fleet does
+    /// not own.
+    hosts: Option<crate::context::HostContextResolver>,
+    /// The fleet's configured root domain (`SENTIN8_DOMAIN` as the
+    /// embedding service resolved it). The configured-domain half of the
+    /// ownership predicate - an explicit value so the gate does not depend
+    /// on the process environment.
+    fleet_domain: String,
+    /// Hostnames whose exposure warm-up task is already running
+    /// (CERTENV-2): bounds one detached lookup per hostname while the
+    /// answer is unknown, so a Sys outage cannot spawn a task per
+    /// handshake.
+    warming: Arc<RwLock<std::collections::HashSet<String>>>,
+}
+
+/// A loaded leaf together with who signed it. The class decides whether
+/// the leaf may serve a hostname under its declared exposure.
+#[derive(Clone)]
+struct ServedLeaf {
+    key: Arc<CertifiedKey>,
+    class: crate::cert_cache::LeafClass,
+}
+
+impl ServedLeaf {
+    /// The `CertifiedKey` for this leaf when it may serve `exposure`.
+    fn eligible_for(&self, exposure: Exposure) -> Option<Arc<CertifiedKey>> {
+        self.class.serves(exposure).then(|| Arc::clone(&self.key))
+    }
 }
 
 impl std::fmt::Debug for WildcardCertResolver {
@@ -82,6 +118,9 @@ impl WildcardCertResolver {
             discovery: None,
             pending: Arc::new(RwLock::new(HashMap::new())),
             failed: Arc::new(RwLock::new(HashMap::new())),
+            hosts: None,
+            fleet_domain: sentin8_config::DEFAULT_SENTIN8_DOMAIN.to_string(),
+            warming: Arc::new(RwLock::new(std::collections::HashSet::new())),
         };
         for (hostname, (cert_pem, key_pem)) in cert_map {
             resolver.add_cert(hostname, cert_pem, key_pem)?;
@@ -102,7 +141,28 @@ impl WildcardCertResolver {
             discovery,
             pending: Arc::new(RwLock::new(HashMap::new())),
             failed: Arc::new(RwLock::new(HashMap::new())),
+            hosts: None,
+            warming: Arc::new(RwLock::new(std::collections::HashSet::new())),
+            fleet_domain: sentin8_config::DEFAULT_SENTIN8_DOMAIN.to_string(),
         }
+    }
+
+    /// Set the fleet root domain the on-demand mint gate compares against
+    /// (SNIGATE-1, README §5). The embedding service passes its configured
+    /// `SENTIN8_DOMAIN` so the gate never depends on the process
+    /// environment.
+    pub fn with_fleet_domain(mut self, domain: impl Into<String>) -> Self {
+        self.fleet_domain = domain.into();
+        self
+    }
+
+    /// Attach the fleet-ownership oracle (SNIGATE-1, README §5). Without
+    /// it only the zero-I/O built-in-local / configured-domain predicate
+    /// gates an on-demand mint; with it a tenant or app hostname that
+    /// the Sys owner API resolves is also eligible.
+    pub fn with_hosts(mut self, hosts: crate::context::HostContextResolver) -> Self {
+        self.hosts = Some(hosts);
+        self
     }
 
     /// Register a certificate on-the-fly. Wildcard hostnames (`*.foo`)
@@ -126,19 +186,101 @@ impl WildcardCertResolver {
             .map_err(|e| format!("unsupported key type for {hostname}: {e}"))?;
 
         let certified_key = Arc::new(CertifiedKey::new(cert_chain, signing_key));
+        // CERTENV-2: the class comes from WHO signed the leaf, so the serve
+        // path can refuse a platform-CA leaf for a hostname declared
+        // external. A platform leaf never replaces an already-loaded
+        // upstream leaf: the upstream one is valid under either exposure.
+        let class = if crate::cert_cache::leaf_is_platform_signed(cert_pem) {
+            crate::cert_cache::LeafClass::Platform
+        } else {
+            crate::cert_cache::LeafClass::Upstream
+        };
+        let served = ServedLeaf {
+            key: certified_key,
+            class,
+        };
 
         if let Some(parent) = hostname.strip_prefix("*.") {
             tracing::info!("Wildcard SNI cert registered for *.{parent}");
-            self.wildcard
-                .write()
-                .insert(parent.to_string(), certified_key);
+            let mut map = self.wildcard.write();
+            if class == crate::cert_cache::LeafClass::Platform
+                && map
+                    .get(parent)
+                    .is_some_and(|e| e.class == crate::cert_cache::LeafClass::Upstream)
+            {
+                return Ok(());
+            }
+            map.insert(parent.to_string(), served);
         } else {
             tracing::info!("SNI cert registered for {hostname}");
-            self.exact
-                .write()
-                .insert(hostname.to_string(), certified_key);
+            let mut map = self.exact.write();
+            if class == crate::cert_cache::LeafClass::Platform
+                && map
+                    .get(hostname)
+                    .is_some_and(|e| e.class == crate::cert_cache::LeafClass::Upstream)
+            {
+                return Ok(());
+            }
+            map.insert(hostname.to_string(), served);
         }
         Ok(())
+    }
+
+    /// The exposure known for `hostname` without any I/O (CERTENV-2):
+    /// `None` when the host-context cache has no answer yet.
+    fn known_exposure(&self, hostname: &str) -> Option<Exposure> {
+        self.hosts.as_ref()?.cached_exposure(hostname)
+    }
+
+    /// Kick a DETACHED exposure lookup for `hostname` (CERTENV-2). Runs on
+    /// the blocking pool for the same reason the cert fetch does
+    /// (WAITSTARVE-1): the handshake path must not block a runtime worker
+    /// on a network call. Bounded to one task per hostname while the answer
+    /// is unknown, so a Sys outage cannot spawn a task per handshake.
+    fn warm_exposure(&self, hostname: &str) {
+        let Some(hosts) = self.hosts.clone() else {
+            return;
+        };
+        if !self.warming.write().insert(hostname.to_string()) {
+            return; // a lookup is already in flight for this hostname
+        }
+        let warming = self.warming.clone();
+        let host = hostname.to_string();
+        tokio::task::spawn_blocking(move || {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                let _ = handle.block_on(hosts.resolve_exposure(&host));
+            }
+            warming.write().remove(&host);
+        });
+    }
+
+    /// The exact-match cert to serve, honouring the exposure gate.
+    fn exact_for(&self, hostname: &str, exposure: Option<Exposure>) -> Option<Arc<CertifiedKey>> {
+        let guard = self.exact.read();
+        let leaf = guard.get(hostname)?;
+        match exposure {
+            Some(e) => leaf.eligible_for(e),
+            None => Some(Arc::clone(&leaf.key)),
+        }
+    }
+
+    /// The wildcard cert to serve, honouring the exposure gate.
+    fn wildcard_for(
+        &self,
+        hostname: &str,
+        exposure: Option<Exposure>,
+    ) -> Option<Arc<CertifiedKey>> {
+        let parts: Vec<&str> = hostname.split('.').collect();
+        if parts.len() < 2 {
+            return None;
+        }
+        let parent = parts[1..].join(".");
+        let guard = self.wildcard.read();
+        let leaf = guard.get(&parent)?;
+        match exposure {
+            Some(e) => leaf.eligible_for(e),
+            None => Some(Arc::clone(&leaf.key)),
+        }
     }
 
     /// Check if a cert is already loaded for the hostname (exact or wildcard).
@@ -161,9 +303,20 @@ impl ResolvesServerCert for WildcardCertResolver {
     fn resolve(&self, client_hello: rustls::server::ClientHello) -> Option<Arc<CertifiedKey>> {
         let sni: &str = client_hello.server_name()?;
 
+        // CERTENV-2: the hostname's declared exposure decides WHICH cached
+        // leaf is eligible - a platform-CA leaf must not answer a hostname
+        // the fleet declared `external` (an unmanaged browser does not trust
+        // the platform root). Unknown exposure serves what is cached and
+        // starts a detached lookup, so the next handshake enforces; nothing
+        // is deleted on a flip (the other class's leaf stays on disk).
+        let exposure = self.known_exposure(sni);
+        if exposure.is_none() {
+            self.warm_exposure(sni);
+        }
+
         // 1. Exact match.
-        if let Some(key) = self.exact.read().get(sni) {
-            return Some(key.clone());
+        if let Some(key) = self.exact_for(sni, exposure) {
+            return Some(key);
         }
 
         // 1b. The persisted leaf cache is SHARED by every service in the
@@ -175,25 +328,28 @@ impl ResolvesServerCert for WildcardCertResolver {
         // Re-read just this hostname's pair on a miss; the scan is two file
         // reads, far cheaper than a mint, and the boot scan's cap still bounds
         // memory because `add_cert` inserts into the same capped map.
-        if let Some((cert_pem, key_pem)) = crate::cert_cache::read_leaf(sni) {
+        // Unknown exposure keeps the class-blind read (availability first:
+        // the next handshake, after the warm task lands, enforces). A known
+        // exposure reads only the class it allows.
+        let adopted = match exposure {
+            Some(e) => crate::cert_cache::read_leaf_for(sni, e),
+            None => crate::cert_cache::read_leaf(sni),
+        };
+        if let Some((cert_pem, key_pem)) = adopted {
             if self.add_cert(sni, &cert_pem, &key_pem).is_ok() {
                 tracing::info!(
                     hostname = %sni,
                     "sentin8-tls: adopted cert from the shared leaf cache"
                 );
-                if let Some(key) = self.exact.read().get(sni) {
-                    return Some(key.clone());
+                if let Some(key) = self.exact_for(sni, exposure) {
+                    return Some(key);
                 }
             }
         }
 
         // 2. Wildcard match: strip the first label and check the parent domain.
-        let parts: Vec<&str> = sni.split('.').collect();
-        if parts.len() >= 2 {
-            let parent = parts[1..].join(".");
-            if let Some(key) = self.wildcard.read().get(&parent) {
-                return Some(key.clone());
-            }
+        if let Some(key) = self.wildcard_for(sni, exposure) {
+            return Some(key);
         }
 
         // 3. No match - install an on-demand fetch from Acme (tls README §6
@@ -243,8 +399,11 @@ impl ResolvesServerCert for WildcardCertResolver {
                 let deadline =
                     std::time::Instant::now() + std::time::Duration::from_secs(CERT_FETCH_WAIT_S);
                 while std::time::Instant::now() < deadline {
-                    if let Some(key) = exact.read().get(&hostname) {
-                        return Some(key.clone());
+                    if let Some(key) = exact.read().get(&hostname).and_then(|leaf| match exposure {
+                        Some(e) => leaf.eligible_for(e),
+                        None => Some(Arc::clone(&leaf.key)),
+                    }) {
+                        return Some(key);
                     }
                     // The owner of the pending entry already reported failure
                     // and re-armed the backoff - fail fast within the window
@@ -308,6 +467,8 @@ impl ResolvesServerCert for WildcardCertResolver {
             let exact = self.exact.clone();
             let pending = self.pending.clone();
             let failed = self.failed.clone();
+            let hosts = self.hosts.clone();
+            let fleet_domain = self.fleet_domain.clone();
             let backoff = std::time::Duration::from_secs(FETCH_FAILURE_BACKOFF_S);
 
             tracing::info!(hostname = %hostname, "sentin8-tls: fetching cert on-demand");
@@ -317,7 +478,15 @@ impl ResolvesServerCert for WildcardCertResolver {
                 // `request_cert_from_acme` (3 s connect / 10 s total) - a
                 // hung Acme cannot hold a worker thread.
                 let fetched = tokio::runtime::Handle::current().block_on(async move {
-                    request_cert_from_acme(&acme_url, &acme_sni, acme_addr, &fetch_hostname).await
+                    // Fleet-ownership gate (SNIGATE-1, README §5): the SNI
+                    // is client-controlled, so an undeclared name must never
+                    // cause an Acme order. Refused BEFORE any Acme round trip.
+                    if !mint_allowed(hosts.as_ref(), &fleet_domain, &fetch_hostname).await {
+                        return Err(MintFailure::NotOwned);
+                    }
+                    request_cert_from_acme(&acme_url, &acme_sni, acme_addr, &fetch_hostname)
+                        .await
+                        .map_err(MintFailure::Acme)
                 });
                 match fetched {
                     Ok((cert_pem, key_pem)) => {
@@ -327,7 +496,20 @@ impl ResolvesServerCert for WildcardCertResolver {
                             key_pem.as_slice(),
                         ) {
                             Ok(ck) => {
-                                exact.write().insert(hostname.clone(), Arc::new(ck));
+                                let class = if crate::cert_cache::leaf_is_platform_signed(
+                                    cert_pem.as_slice(),
+                                ) {
+                                    crate::cert_cache::LeafClass::Platform
+                                } else {
+                                    crate::cert_cache::LeafClass::Upstream
+                                };
+                                exact.write().insert(
+                                    hostname.clone(),
+                                    ServedLeaf {
+                                        key: Arc::new(ck),
+                                        class,
+                                    },
+                                );
                                 failed.write().remove(&hostname);
                                 // (README §6.5): persist the minted pair
                                 // so the NEXT process boot pre-warms this
@@ -356,7 +538,16 @@ impl ResolvesServerCert for WildcardCertResolver {
                             }
                         }
                     }
-                    Err(e) => {
+                    Err(MintFailure::NotOwned) => {
+                        // Ownership refusal is permanent and cheap to
+                        // recompute - do NOT arm the negative cache (it is
+                        // sized for ACME failures, not for arbitrary SNIs).
+                        tracing::warn!(
+                            hostname = %hostname,
+                            "sentin8-tls: refusing on-demand mint - hostname is not a fleet hostname"
+                        );
+                    }
+                    Err(MintFailure::Acme(e)) => {
                         tracing::warn!(hostname = %hostname, error = %e, "sentin8-tls: ACME cert request failed");
                         let mut failed = failed.write();
                         // Same eviction bound as the failure branch above
@@ -388,8 +579,11 @@ impl ResolvesServerCert for WildcardCertResolver {
             let deadline =
                 std::time::Instant::now() + std::time::Duration::from_secs(CERT_FETCH_WAIT_S);
             while std::time::Instant::now() < deadline {
-                if let Some(key) = exact.read().get(&hostname) {
-                    return Some(key.clone());
+                if let Some(key) = exact.read().get(&hostname).and_then(|leaf| match exposure {
+                    Some(e) => leaf.eligible_for(e),
+                    None => Some(Arc::clone(&leaf.key)),
+                }) {
+                    return Some(key);
                 }
                 if failed.read().contains_key(&hostname) {
                     return None;
@@ -398,6 +592,38 @@ impl ResolvesServerCert for WildcardCertResolver {
             }
             return None;
         }
+    }
+}
+
+/// Why an on-demand mint did not produce a leaf (SNIGATE-1).
+enum MintFailure {
+    /// The hostname is not a fleet hostname (an arbitrary SNI). Refused
+    /// before any Acme round trip; the negative cache is NOT armed.
+    NotOwned,
+    /// The Acme order/validation itself failed (network, ACME error).
+    Acme(String),
+}
+
+/// Whether an on-demand mint for `hostname` is allowed (SNIGATE-1,
+/// README §5): the name must be a fleet hostname. The zero-I/O
+/// `is_builtin_local` / `is_fleet_hostname` predicate runs first; a name
+/// inside the configured `fleet_domain` namespace passes immediately.
+/// A hostname outside it (e.g. a custom org/app domain, or an arbitrary
+/// external SNI) is eligible only when the Sys owner API resolves it
+/// (`hosts`). No oracle ⇒ only the predicate; a foreign name is refused.
+async fn mint_allowed(
+    hosts: Option<&crate::context::HostContextResolver>,
+    fleet_domain: &str,
+    hostname: &str,
+) -> bool {
+    if sentin8_config::is_builtin_local(hostname)
+        || sentin8_config::is_fleet_hostname(hostname, fleet_domain)
+    {
+        return true;
+    }
+    match hosts {
+        Some(resolver) => resolver.resolve(hostname).await.is_some(),
+        None => false,
     }
 }
 
@@ -874,5 +1100,177 @@ mod resolve_key_tests {
         // Defensive: an odd input must never produce an empty domain, which
         // would register an override for "" and match every request.
         assert_eq!(pinned_domain(":8002"), ":8002");
+    }
+}
+
+#[cfg(test)]
+mod mint_gate_tests {
+    use super::mint_allowed;
+
+    /// SNIGATE-1 (README §5): the SNI is client-controlled, so an on-demand
+    /// mint must be refused for a hostname the fleet does not own. With no
+    /// Sys oracle (standalone/test resolver) only the zero-I/O predicate
+    /// gates: the configured fleet root and the built-in local forms pass.
+    #[tokio::test]
+    async fn fleet_root_is_minted() {
+        assert!(mint_allowed(None, "local.sentin8.dev", "auth.ops.sys.local.sentin8.dev").await);
+        assert!(mint_allowed(None, "oidf.sentin8.dev", "bff.demo.oidf.sentin8.dev").await);
+        assert!(mint_allowed(None, "local.sentin8.dev", "api.local").await);
+        assert!(mint_allowed(None, "local.sentin8.dev", "localhost").await);
+    }
+
+    /// The live incident: an arbitrary external SNI must never cause an
+    /// Acme order.
+    #[tokio::test]
+    async fn foreign_hostname_is_refused() {
+        assert!(!mint_allowed(None, "local.sentin8.dev", "ramamo.com").await);
+        assert!(!mint_allowed(None, "local.sentin8.dev", "www.ramamo.com").await);
+        assert!(!mint_allowed(None, "oidf.sentin8.dev", "www.ramamo.com").await);
+        // A stale campaign root is foreign when the fleet moved on.
+        assert!(!mint_allowed(None, "local.sentin8.dev", "auth.ops.sys.oidf.sentin8.dev").await);
+    }
+
+    /// A resolver built by the builder carries the service's configured
+    /// domain; the default constructor falls back to the platform default.
+    #[test]
+    fn resolver_carries_its_fleet_domain() {
+        let default = super::WildcardCertResolver::empty(String::new(), None);
+        assert_eq!(default.fleet_domain, sentin8_config::DEFAULT_SENTIN8_DOMAIN);
+        let custom = super::WildcardCertResolver::empty(String::new(), None)
+            .with_fleet_domain("oidf.sentin8.dev");
+        assert_eq!(custom.fleet_domain, "oidf.sentin8.dev");
+    }
+}
+
+#[cfg(test)]
+mod exposure_gate_tests {
+    //! CERTENV-2: a cached platform-CA leaf must not answer a hostname the
+    //! fleet declared `external`. The class is stored with each leaf, so the
+    //! serve path can refuse the ineligible one without deleting anything.
+
+    use super::{ServedLeaf, WildcardCertResolver};
+    use crate::cert_cache::LeafClass;
+    use sentin8_tls_contracts::Exposure;
+
+    #[test]
+    fn platform_leaf_is_ineligible_for_external_and_eligible_for_internal() {
+        let leaf = ServedLeaf {
+            key: dummy_key(),
+            class: LeafClass::Platform,
+        };
+        assert!(leaf.eligible_for(Exposure::Internal).is_some());
+        assert!(leaf.eligible_for(Exposure::External).is_none());
+    }
+
+    #[test]
+    fn upstream_leaf_serves_every_exposure() {
+        let leaf = ServedLeaf {
+            key: dummy_key(),
+            class: LeafClass::Upstream,
+        };
+        assert!(leaf.eligible_for(Exposure::External).is_some());
+        assert!(leaf.eligible_for(Exposure::Internal).is_some());
+    }
+
+    /// A dummy CertifiedKey backed by a throwaway rcgen pair.
+    fn dummy_key() -> std::sync::Arc<rustls::sign::CertifiedKey> {
+        crate::crypto::install_platform_provider();
+        let key = rcgen::KeyPair::generate().unwrap();
+        let params = rcgen::CertificateParams::new(vec!["gate.example".to_string()]).unwrap();
+        let cert = params.self_signed(&key).unwrap();
+        let ck = super::parse_certified_key(
+            "gate.example",
+            cert.pem().as_bytes(),
+            key.serialize_pem().as_bytes(),
+        )
+        .expect("parse throwaway key");
+        std::sync::Arc::new(ck)
+    }
+
+    /// The exact_for gate is a pure function of (leaf class, exposure).
+    #[test]
+    fn exact_for_refuses_platform_leaf_under_external_exposure() {
+        crate::crypto::install_platform_provider();
+        let r = WildcardCertResolver::empty(String::new(), None);
+        r.exact.write().insert(
+            "app.demo.example".to_string(),
+            ServedLeaf {
+                key: dummy_key(),
+                class: LeafClass::Platform,
+            },
+        );
+        assert!(r
+            .exact_for("app.demo.example", Some(Exposure::External))
+            .is_none());
+        assert!(r
+            .exact_for("app.demo.example", Some(Exposure::Internal))
+            .is_some());
+        // Unknown exposure keeps the cached leaf (availability first).
+        assert!(r.exact_for("app.demo.example", None).is_some());
+    }
+
+    /// The wildcard gate behaves identically.
+    #[test]
+    fn wildcard_for_refuses_platform_leaf_under_external_exposure() {
+        crate::crypto::install_platform_provider();
+        let r = WildcardCertResolver::empty(String::new(), None);
+        r.wildcard.write().insert(
+            "demo.example".to_string(),
+            ServedLeaf {
+                key: dummy_key(),
+                class: LeafClass::Platform,
+            },
+        );
+        assert!(r
+            .wildcard_for("app.demo.example", Some(Exposure::External))
+            .is_none());
+        assert!(r
+            .wildcard_for("app.demo.example", Some(Exposure::Internal))
+            .is_some());
+    }
+
+    /// A platform-CA leaf never replaces an already-loaded upstream leaf:
+    /// the upstream one is valid under either declaration.
+    #[test]
+    fn platform_leaf_does_not_displace_an_upstream_leaf() {
+        crate::crypto::install_platform_provider();
+        let r = WildcardCertResolver::empty(String::new(), None);
+        let key = rcgen::KeyPair::generate().unwrap();
+        let cert = rcgen::CertificateParams::new(vec!["up.example".to_string()])
+            .unwrap()
+            .self_signed(&key)
+            .unwrap();
+        let leaf_pem = cert.pem();
+        let key_pem = key.serialize_pem();
+        // Register an upstream-class leaf first (issuer block has no marker).
+        let upstream = format!(
+            "{leaf_pem}-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
+            {
+                use base64::Engine as _;
+                base64::engine::general_purpose::STANDARD.encode(b"..CN=YE1..")
+            }
+        );
+        r.add_cert("up.example", upstream.as_bytes(), key_pem.as_bytes())
+            .unwrap();
+        assert_eq!(
+            r.exact.read().get("up.example").unwrap().class,
+            LeafClass::Upstream
+        );
+        // Now a platform-CA leaf for the same host (fake marker) must not win.
+        let platform = format!(
+            "{leaf_pem}-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
+            {
+                use base64::Engine as _;
+                base64::engine::general_purpose::STANDARD.encode(b"..OU=Sentin8:ACME..")
+            }
+        );
+        // The upstream leaf is already there and platform must not displace it.
+        r.add_cert("up.example", platform.as_bytes(), key_pem.as_bytes())
+            .unwrap();
+        assert_eq!(
+            r.exact.read().get("up.example").unwrap().class,
+            LeafClass::Upstream,
+            "a platform leaf must never displace an already-loaded upstream leaf"
+        );
     }
 }

@@ -73,10 +73,49 @@ pub fn tls_cert_cache_max() -> usize {
 /// make a switch take effect.
 pub fn tls_cert_cache_platform_dir() -> PathBuf {
     let base = PathBuf::from(sentin8_config::secrets_dir()).join("tls-certs");
-    PathBuf::from(sentin8_config::tls_cert_cache_dir_mode(&base.to_string_lossy()))
-        .parent()
-        .map(|p| p.join("platform"))
-        .unwrap_or_else(|| base.join("platform"))
+    PathBuf::from(sentin8_config::tls_cert_cache_dir_mode(
+        &base.to_string_lossy(),
+    ))
+    .parent()
+    .map(|p| p.join("platform"))
+    .unwrap_or_else(|| base.join("platform"))
+}
+
+/// Who signed a cached leaf - the leaf's serving class (CERTENV-2).
+///
+/// A platform-CA leaf is eligible only while the hostname's declared
+/// exposure is `internal`; an upstream leaf is eligible under either
+/// declaration. Both classes may coexist on disk for the same hostname
+/// across an exposure flip - nothing is ever deleted to make a flip take
+/// effect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeafClass {
+    /// Signed by the platform Intermediate CA (`tls-certs/{pq}/platform/`).
+    Platform,
+    /// Signed by an upstream public CA (`tls-certs/{pq}/{env}/`).
+    Upstream,
+}
+
+impl LeafClass {
+    /// Whether a leaf of this class may serve a hostname declared with the
+    /// given exposure (CERTENV-2).
+    ///
+    /// One-directional on purpose: a platform-CA leaf is trusted only by a
+    /// fleet that installed the platform root, so it must not answer a
+    /// hostname the fleet declared `external` (an unmanaged browser would
+    /// see an untrusted issuer). An upstream leaf is publicly trusted, so
+    /// it is valid whatever the declaration says - a host that moved back
+    /// to `internal` keeps serving the upstream leaf it already has until
+    /// it expires.
+    pub fn serves(self, exposure: sentin8_tls_contracts::Exposure) -> bool {
+        !matches!(
+            (self, exposure),
+            (
+                LeafClass::Platform,
+                sentin8_tls_contracts::Exposure::External
+            )
+        )
+    }
 }
 
 /// Read one hostname's cached leaf pair, if it is on disk under either the
@@ -88,9 +127,44 @@ pub fn tls_cert_cache_platform_dir() -> PathBuf {
 /// a restart, and the resolver re-runs the whole Acme fetch (plus its backoff)
 /// for a certificate it already has. This reads exactly one pair, so a resolve
 /// miss costs two file reads rather than a mint.
+///
+/// CERTENV-2: the exposure-gated read is [`read_leaf_for`]; this one is the
+/// class-blind read kept for callers that only check disk presence.
 pub fn read_leaf(hostname: &str) -> Option<(Vec<u8>, Vec<u8>)> {
     let safe = cache_file_stem(hostname);
     for dir in [tls_cert_cache_dir(), tls_cert_cache_platform_dir()] {
+        let cert = dir.join(format!("{safe}.crt"));
+        let key = dir.join(format!("{safe}.key"));
+        if let (Ok(c), Ok(k)) = (std::fs::read(&cert), std::fs::read(&key)) {
+            return Some((c, k));
+        }
+    }
+    None
+}
+
+/// Read the cached leaf pair for `hostname` only when its class may serve
+/// the declared `exposure` (CERTENV-2).
+///
+/// Both directories are consulted: an exposure flip leaves the previous
+/// class's leaf on disk, so a host that moved `internal -> external` finds
+/// its upstream leaf here and a host that moved back finds its platform
+/// leaf. A miss means the on-demand path mints the right class.
+///
+/// The upstream (env-scoped) dir is tried first - it is valid under either
+/// declaration - and the shared `platform/` dir only when the exposure
+/// still allows a platform-CA leaf.
+pub fn read_leaf_for(
+    hostname: &str,
+    exposure: sentin8_tls_contracts::Exposure,
+) -> Option<(Vec<u8>, Vec<u8>)> {
+    let safe = cache_file_stem(hostname);
+    for (dir, class) in [
+        (tls_cert_cache_dir(), LeafClass::Upstream),
+        (tls_cert_cache_platform_dir(), LeafClass::Platform),
+    ] {
+        if !class.serves(exposure) {
+            continue;
+        }
         let cert = dir.join(format!("{safe}.crt"));
         let key = dir.join(format!("{safe}.key"));
         if let (Ok(c), Ok(k)) = (std::fs::read(&cert), std::fs::read(&key)) {
@@ -138,8 +212,8 @@ pub fn persist_leaf_pair(hostname: &str, cert_pem: &[u8], key_pem: &[u8]) {
     tracing::debug!(hostname = %hostname, dir = %dir.display(), "sentin8-tls: leaf pair persisted to cache");
 }
 
-/// One cached hostname found by [`scan_cache`]: the original hostname and
-/// the resolved pair paths.
+/// One cached hostname found by [`scan_cache`]: the original hostname, the
+/// resolved pair paths, and who signed the leaf (CERTENV-2).
 #[derive(Debug)]
 pub struct CachedLeaf {
     /// The served SNI hostname the pair was minted for.
@@ -148,6 +222,8 @@ pub struct CachedLeaf {
     pub cert_path: PathBuf,
     /// Key PEM path (`{hostname}.key`).
     pub key_path: PathBuf,
+    /// Who signed the leaf - the serving class the exposure gate reads.
+    pub class: LeafClass,
 }
 
 /// Scan the cache dir for candidate pairs, newest-mtime first, capped at
@@ -156,11 +232,17 @@ pub struct CachedLeaf {
 /// Expiry pruning happens HERE (not at add time) so a corrupt or expired
 /// pair costs one stat+delete, never a broken serve. Returns the loadable
 /// pairs in mtime order; the caller parses + registers them.
+///
+/// CERTENV-2: each leaf carries its [`LeafClass`]. Pre-warm registers both
+/// classes and the SERVE path picks the eligible one from the hostname's
+/// declared exposure - so a stale platform-CA leaf stays on disk (never
+/// deleted on an exposure flip) but stops answering an `external` host.
 pub fn scan_cache() -> Vec<CachedLeaf> {
     let max = tls_cert_cache_max();
 
-    // (mtime, hostname, cert_path, key_path) - collect then sort newest first.
-    let mut found: Vec<(std::time::SystemTime, String, PathBuf, PathBuf)> = Vec::new();
+    // (mtime, hostname, cert_path, key_path, class) - collect then sort
+    // newest first.
+    let mut found: Vec<(std::time::SystemTime, String, PathBuf, PathBuf, LeafClass)> = Vec::new();
     // CERTENV-1: the sharing rule is per-DIRECTORY, not per-leaf.
     //
     //  - the shared `platform/` dir is ALWAYS scanned: those leaves are
@@ -173,67 +255,71 @@ pub fn scan_cache() -> Vec<CachedLeaf> {
     // Because both dirs coexist on disk and nothing is ever deleted, an
     // operator can flip `local` <-> `staging` <-> `production` freely.
     let dir = tls_cert_cache_dir();
-    let dirs = [dir.clone(), tls_cert_cache_platform_dir()];
-    for dir in dirs {
+    let dirs = vec![
+        (dir.clone(), LeafClass::Upstream),
+        (tls_cert_cache_platform_dir(), LeafClass::Platform),
+    ];
+    for (dir, class) in dirs {
         let entries = match std::fs::read_dir(&dir) {
             Ok(e) => e,
             Err(_) => continue, // absent dir is normal (no leaves for this env yet)
         };
         for entry in entries.flatten() {
             let path = entry.path();
-        let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
-            continue;
-        };
-        if ext != "crt" {
-            continue;
-        }
-        let Some(hostname) = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .map(uncache_file_stem)
-        else {
-            continue;
-        };
-        if hostname.is_empty() {
-            continue;
-        }
-        let key_path = path.with_extension("key");
-        if !key_path.is_file() {
-            // Keyless cert - corrupt remnant, prune it.
-            let _ = std::fs::remove_file(&path);
-            continue;
-        }
-        let Ok((cert_pem, _key_pem)) = read_pair(&path, &key_path) else {
-            let _ = std::fs::remove_file(&path);
-            let _ = std::fs::remove_file(&key_path);
-            continue;
-        };
-        match pem_first_not_after(&cert_pem) {
-            Some(not_after) if not_after > chrono::Utc::now() => {
-                let mtime = entry
-                    .metadata()
-                    .and_then(|m| m.modified())
-                    .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-                found.push((mtime, hostname, path, key_path));
+            let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+                continue;
+            };
+            if ext != "crt" {
+                continue;
             }
-            // Expired (or unparsable expiry - treat as expired, fail safe to
-            // re-mint): prune the pair so the dir never accumulates dead
-            // leaves.
-            _ => {
+            let Some(hostname) = path
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .map(uncache_file_stem)
+            else {
+                continue;
+            };
+            if hostname.is_empty() {
+                continue;
+            }
+            let key_path = path.with_extension("key");
+            if !key_path.is_file() {
+                // Keyless cert - corrupt remnant, prune it.
+                let _ = std::fs::remove_file(&path);
+                continue;
+            }
+            let Ok((cert_pem, _key_pem)) = read_pair(&path, &key_path) else {
                 let _ = std::fs::remove_file(&path);
                 let _ = std::fs::remove_file(&key_path);
+                continue;
+            };
+            match pem_first_not_after(&cert_pem) {
+                Some(not_after) if not_after > chrono::Utc::now() => {
+                    let mtime = entry
+                        .metadata()
+                        .and_then(|m| m.modified())
+                        .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+                    found.push((mtime, hostname, path, key_path, class));
+                }
+                // Expired (or unparsable expiry - treat as expired, fail safe to
+                // re-mint): prune the pair so the dir never accumulates dead
+                // leaves.
+                _ => {
+                    let _ = std::fs::remove_file(&path);
+                    let _ = std::fs::remove_file(&key_path);
+                }
             }
-        }
         }
     }
     found.sort_by(|a, b| b.0.cmp(&a.0)); // newest first
     found
         .into_iter()
         .take(max)
-        .map(|(_, hostname, cert_path, key_path)| CachedLeaf {
+        .map(|(_, hostname, cert_path, key_path, class)| CachedLeaf {
             hostname,
             cert_path,
             key_path,
+            class,
         })
         .collect()
 }
@@ -251,7 +337,10 @@ pub fn scan_cache() -> Vec<CachedLeaf> {
 /// that routes an unknown artifact into the env-scoped dir, the
 /// conservative choice (it can never leak into the always-scanned platform
 /// dir).
-fn leaf_is_platform_signed(cert_pem: &[u8]) -> bool {
+///
+/// CERTENV-2: the resolver also reads it at SERVE time - a platform-CA leaf
+/// is served only while the hostname's declared exposure is `internal`.
+pub(crate) fn leaf_is_platform_signed(cert_pem: &[u8]) -> bool {
     const MARKER: &str = "Sentin8:ACME";
     use base64::Engine as _;
     let text = String::from_utf8_lossy(cert_pem);
@@ -553,8 +642,8 @@ mod tests {
     fn platform_pem_chain() -> Vec<u8> {
         use base64::Engine as _;
         let leaf = base64::engine::general_purpose::STANDARD.encode(b"leaf");
-        let issuer = base64::engine::general_purpose::STANDARD
-            .encode(b"..OU=Sentin8:ACME,O=Sentin8,C=CA..");
+        let issuer =
+            base64::engine::general_purpose::STANDARD.encode(b"..OU=Sentin8:ACME,O=Sentin8,C=CA..");
         format!(
             "-----BEGIN CERTIFICATE-----\n{leaf}\n-----END CERTIFICATE-----\n\
              -----BEGIN CERTIFICATE-----\n{issuer}\n-----END CERTIFICATE-----\n"
@@ -566,8 +655,7 @@ mod tests {
     fn upstream_pem_chain() -> Vec<u8> {
         use base64::Engine as _;
         let leaf = base64::engine::general_purpose::STANDARD.encode(b"leaf");
-        let issuer =
-            base64::engine::general_purpose::STANDARD.encode(b"..CN=YE1,O=Lets Encrypt..");
+        let issuer = base64::engine::general_purpose::STANDARD.encode(b"..CN=YE1,O=Lets Encrypt..");
         format!(
             "-----BEGIN CERTIFICATE-----\n{leaf}\n-----END CERTIFICATE-----\n\
              -----BEGIN CERTIFICATE-----\n{issuer}\n-----END CERTIFICATE-----\n"
@@ -584,6 +672,106 @@ mod tests {
         assert!(!leaf_is_platform_signed(
             b"-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----\n"
         ));
+    }
+
+    /// CERTENV-2: the eligibility rule is one-directional. A platform-CA
+    /// leaf must never answer a hostname declared `external` (an unmanaged
+    /// browser does not trust the platform root); an upstream leaf is
+    /// publicly trusted and stays valid whatever the declaration says.
+    #[test]
+    fn leaf_class_serves_one_directionally() {
+        use sentin8_tls_contracts::Exposure;
+        assert!(LeafClass::Platform.serves(Exposure::Internal));
+        assert!(!LeafClass::Platform.serves(Exposure::External));
+        assert!(LeafClass::Upstream.serves(Exposure::External));
+        assert!(LeafClass::Upstream.serves(Exposure::Internal));
+    }
+
+    /// CERTENV-2: a platform-CA leaf minted while the host was internal is
+    /// NOT served once the host is declared external, and NOTHING is
+    /// deleted - flipping back finds the same file.
+    #[test]
+    fn exposure_flip_never_deletes_and_reads_the_matching_class() {
+        use sentin8_tls_contracts::Exposure;
+        let _g = ENV_LOCK.lock().unwrap();
+        let dir = temp_dir("flip");
+        std::env::set_var("SENTIN8_SECRETS_DIR", &dir);
+        std::env::set_var("SENTIN8_ACME_FORCE_INTERNAL", "true");
+        std::env::remove_var("SENTIN8_ACME_UPSTREAM_DIRECTORY_URL");
+
+        // Minted internally: the platform pair lands in platform/.
+        persist_leaf_pair("app.demo.example", &platform_pem_chain(), b"pkey");
+        let platform_cert = tls_cert_cache_platform_dir().join("app.demo.example.crt");
+        assert!(platform_cert.exists());
+
+        // Declared external: the platform leaf is no longer eligible and no
+        // other class is on disk yet - the on-demand path mints upstream.
+        assert!(read_leaf_for("app.demo.example", Exposure::External).is_none());
+        // The platform leaf is STILL on disk (nothing deleted on a flip) and
+        // still the answer once the declaration flips back.
+        assert!(platform_cert.exists());
+        let (cert, _key) = read_leaf_for("app.demo.example", Exposure::Internal)
+            .expect("platform leaf serves the internal declaration");
+        assert_eq!(cert, platform_pem_chain());
+
+        // Now the upstream leaf lands in the active env dir alongside it.
+        std::env::set_var("SENTIN8_ACME_FORCE_INTERNAL", "false");
+        std::env::set_var(
+            "SENTIN8_ACME_UPSTREAM_DIRECTORY_URL",
+            "https://acme-v02.api.letsencrypt.org/directory",
+        );
+        persist_leaf_pair("app.demo.example", &upstream_pem_chain(), b"ukey");
+        assert!(
+            platform_cert.exists(),
+            "the flip must not delete the platform leaf"
+        );
+        let (cert, _key) = read_leaf_for("app.demo.example", Exposure::External)
+            .expect("upstream leaf serves the external declaration");
+        assert_eq!(cert, upstream_pem_chain());
+        // Both classes still on disk.
+        assert!(tls_cert_cache_dir().join("app.demo.example.crt").exists());
+
+        std::env::remove_var("SENTIN8_SECRETS_DIR");
+        std::env::remove_var("SENTIN8_ACME_FORCE_INTERNAL");
+        std::env::remove_var("SENTIN8_ACME_UPSTREAM_DIRECTORY_URL");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// CERTENV-2: scan_cache reports each leaf's class so pre-warm can
+    /// register both without deleting the ineligible one.
+    #[test]
+    fn scan_cache_reports_leaf_class() {
+        let _g = ENV_LOCK.lock().unwrap();
+        let dir = temp_dir("classscan");
+        std::env::set_var("SENTIN8_SECRETS_DIR", &dir);
+        std::env::set_var("SENTIN8_ACME_FORCE_INTERNAL", "true");
+        std::env::remove_var("SENTIN8_ACME_UPSTREAM_DIRECTORY_URL");
+        // Both fixtures carry a real leaf block whose NotAfter parses from
+        // the DER; scan prunes unparsable expiry, so build them from a real
+        // rcgen pair with the platform marker swapped into the issuer block.
+        let leaf = real_pem_with_issuer("scan.example", b"..OU=Sentin8:ACME..");
+        persist_leaf_pair("scan.example", &leaf, b"k");
+        let found = scan_cache();
+        assert_eq!(found.len(), 1, "expected one scanned leaf, got {found:?}");
+        assert_eq!(found[0].class, LeafClass::Platform);
+        std::env::remove_var("SENTIN8_SECRETS_DIR");
+        std::env::remove_var("SENTIN8_ACME_FORCE_INTERNAL");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Build a valid (unexpired) leaf PEM whose ISSUER block carries `marker`,
+    /// so scan_cache's expiry parse succeeds and the class marker is real.
+    fn real_pem_with_issuer(_host: &str, marker: &[u8]) -> Vec<u8> {
+        use base64::Engine as _;
+        let key = rcgen::KeyPair::generate().unwrap();
+        let params = rcgen::CertificateParams::new(vec!["scan.example".to_string()]).unwrap();
+        let cert = params.self_signed(&key).unwrap();
+        let leaf_block = cert.pem();
+        // The self-signed chain has one block; append an issuer block whose
+        // DER carries the marker (leaf_is_platform_signed reads block 2).
+        let issuer = base64::engine::general_purpose::STANDARD.encode(marker);
+        format!("{leaf_block}-----BEGIN CERTIFICATE-----\n{issuer}\n-----END CERTIFICATE-----\n")
+            .into_bytes()
     }
 
     #[test]

@@ -641,6 +641,70 @@ pub fn service_scope_namespace(service_type: &str) -> String {
 
 // ── Domain derivation ────────────────────────────────────────────────────
 
+/// Built-in local hostname forms that need no fleet registration
+/// (SNIGATE-1): `localhost` and `*.localhost`, `*.local`, and RFC 1918 /
+/// loopback IPv4 literals. The single predicate shared by acme's order
+/// classification and the TLS resolver's fleet-ownership gate.
+///
+/// # Examples
+///
+/// ```
+/// assert!(sentin8_config::is_builtin_local("localhost"));
+/// assert!(sentin8_config::is_builtin_local("api.local"));
+/// assert!(sentin8_config::is_builtin_local("10.1.2.3"));
+/// assert!(!sentin8_config::is_builtin_local("ramamo.com"));
+/// ```
+pub fn is_builtin_local(domain: &str) -> bool {
+    let d = domain.trim().to_ascii_lowercase();
+    d == "localhost"
+        || d.ends_with(".localhost")
+        || d.ends_with(".local")
+        || d.starts_with("127.")
+        || d.starts_with("192.168.")
+        || d.starts_with("10.")
+        || (16..=31).any(|o| d.starts_with(&format!("172.{o}.")))
+}
+
+/// Whether `hostname` lies inside the fleet's own domain namespace - the
+/// configured fleet root `fleet_domain` (see [`Sentin8Config::domain`]) or
+/// a built-in local form (SNIGATE-1, PXYSUFFIX-1). This is the coarse,
+/// zero-I/O half of the one-domain-per-fleet rule: a foreign suffix (a
+/// stale campaign SNI, a scanner name) is never served and never minted
+/// for. `fleet_domain` is passed explicitly so a service configured with a
+/// domain that differs from its environment reads the right root.
+///
+/// # Examples
+///
+/// ```
+/// assert!(sentin8_config::is_fleet_hostname(
+///     "auth.ops.sys.example.dev",
+///     "example.dev"
+/// ));
+/// assert!(sentin8_config::is_fleet_hostname("api.local", "example.dev"));
+/// assert!(!sentin8_config::is_fleet_hostname("ramamo.com", "example.dev"));
+/// assert!(!sentin8_config::is_fleet_hostname(
+///     "auth.ops.sys.oidf.sentin8.dev",
+///     "local.sentin8.dev"
+/// ));
+/// ```
+pub fn is_fleet_hostname(hostname: &str, fleet_domain: &str) -> bool {
+    let host = hostname.trim().trim_end_matches('.').to_ascii_lowercase();
+    if host.is_empty() {
+        return false;
+    }
+    if is_builtin_local(&host) {
+        return true;
+    }
+    let domain = fleet_domain
+        .trim()
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    if domain.is_empty() {
+        return false;
+    }
+    host == domain || host.ends_with(&format!(".{domain}"))
+}
+
 impl Sentin8Config {
     /// Root domain (e.g. `local.sentin8.dev`).
     pub fn domain(&self) -> &str {
@@ -2136,6 +2200,56 @@ mod tests {
         let org = c.org_domain_from("acme.com");
         assert_eq!(org.as_str(), "acme.com");
         assert_eq!(org.auth_subdomain(), "auth.ops.acme.com");
+    }
+
+    /// SNIGATE-1 / PXYSUFFIX-1: the fleet-ownership predicate is exact
+    /// about the root it is handed - it never reads the process env.
+    #[test]
+    fn fleet_hostname_is_scoped_to_the_configured_root() {
+        assert!(is_fleet_hostname(
+            "auth.ops.sys.local.sentin8.dev",
+            "local.sentin8.dev"
+        ));
+        assert!(is_fleet_hostname("local.sentin8.dev", "local.sentin8.dev"));
+        // A trailing dot and mixed case normalize.
+        assert!(is_fleet_hostname(
+            "API.Ops.Sys.Local.Sentin8.Dev.",
+            "local.sentin8.dev"
+        ));
+        // Built-in local forms pass under any root.
+        assert!(is_fleet_hostname("api.local", "oidf.sentin8.dev"));
+        assert!(is_fleet_hostname("localhost", "oidf.sentin8.dev"));
+        assert!(is_fleet_hostname("192.168.2.10", "oidf.sentin8.dev"));
+        // A stale root from an earlier campaign is foreign.
+        assert!(!is_fleet_hostname(
+            "auth.ops.sys.oidf.sentin8.dev",
+            "local.sentin8.dev"
+        ));
+        // Suffix matching is label-exact, not a substring match.
+        assert!(!is_fleet_hostname(
+            "evil-local.sentin8.dev",
+            "local.sentin8.dev"
+        ));
+        assert!(!is_fleet_hostname("ramamo.com", "local.sentin8.dev"));
+        assert!(!is_fleet_hostname("ramamo.com", "oidf.sentin8.dev"));
+        // An empty root never matches an arbitrary hostname.
+        assert!(!is_fleet_hostname("ramamo.com", ""));
+        assert!(!is_fleet_hostname("", "local.sentin8.dev"));
+    }
+
+    #[test]
+    fn builtin_local_forms_are_pinned() {
+        assert!(is_builtin_local("localhost"));
+        assert!(is_builtin_local("api.localhost"));
+        assert!(is_builtin_local("api.local"));
+        assert!(is_builtin_local("127.0.0.1"));
+        assert!(is_builtin_local("10.1.2.3"));
+        assert!(is_builtin_local("192.168.2.128"));
+        assert!(is_builtin_local("172.16.0.1"));
+        assert!(is_builtin_local("172.31.255.255"));
+        assert!(!is_builtin_local("172.15.0.1"));
+        assert!(!is_builtin_local("172.32.0.1"));
+        assert!(!is_builtin_local("ramamo.com"));
     }
 }
 

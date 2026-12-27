@@ -94,6 +94,7 @@ impl MappingCache {
     ///     env_id: Uuid::new_v4(),
     ///     application_id: None,
     ///     backend_url: None,
+    ///     exposure: sentin8_tls_contracts::Exposure::Internal,
     ///     created_at: Default::default(),
     ///     updated_at: Default::default(),
     /// });

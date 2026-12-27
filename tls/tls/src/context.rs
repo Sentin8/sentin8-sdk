@@ -23,7 +23,7 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
 use axum::middleware::Next;
 use axum::response::Response;
 use sentin8_config::SYSTEM_ENV_ID;
-use sentin8_tls_contracts::Mapping;
+use sentin8_tls_contracts::{Exposure, Mapping};
 use uuid::Uuid;
 
 use crate::cache::MappingCache;
@@ -181,6 +181,30 @@ impl HostContextResolver {
         }
     }
 
+    /// Read the already-known exposure of `hostname` WITHOUT I/O
+    /// (CERTENV-2): the platform-plane static pattern is internal by
+    /// construction, and a resolved mapping carries the exposure the Sys
+    /// owner API answered. `None` means "not known yet" - the caller
+    /// decides whether to warm the cache.
+    ///
+    /// Sync on purpose: the TLS resolver runs on the handshake path,
+    /// which must not await a network call on every ClientHello.
+    pub fn cached_exposure(&self, hostname: &str) -> Option<Exposure> {
+        if static_platform_mapping(hostname).is_some() {
+            return Some(Exposure::Internal);
+        }
+        self.cache
+            .get_with_ttl(hostname, host_context_ttl())
+            .map(|m| m.exposure)
+    }
+
+    /// Resolve `hostname` through the owner API and return its exposure
+    /// (CERTENV-2). Used by the cert resolver's detached warm task to
+    /// populate the cache so the NEXT handshake can enforce the gate.
+    pub async fn resolve_exposure(&self, hostname: &str) -> Option<Exposure> {
+        self.resolve(hostname).await.map(|m| m.exposure)
+    }
+
     /// Call Sys `GET /v1/resolve/hostname?hostname=…` presenting the
     /// embedding service's `{service}-tls` CERTIFICATE identity
     /// ( - Sys's TLS layer authenticates the workload from the
@@ -222,6 +246,12 @@ impl HostContextResolver {
                     .and_then(|s| Uuid::parse_str(&s).ok())
                     .unwrap_or(SYSTEM_ENV_ID);
                 let application_id = parse("app_id").and_then(|s| Uuid::parse_str(&s).ok());
+                // CERTENV-2: the fleet's certificate exposure for the
+                // hostname rides the same answer. An older Sys that omits
+                // it decodes as `Internal` (fail-safe).
+                let exposure = parse("exposure")
+                    .map(|e| Exposure::parse(&e))
+                    .unwrap_or_default();
                 let now = chrono::Utc::now();
                 Ok(Some(Mapping {
                     id: Uuid::new_v4(),
@@ -231,6 +261,7 @@ impl HostContextResolver {
                     env_id,
                     application_id,
                     backend_url: None,
+                    exposure,
                     created_at: now,
                     updated_at: now,
                 }))
@@ -354,6 +385,9 @@ fn static_platform_mapping(hostname: &str) -> Option<Mapping> {
         env_id: SYSTEM_ENV_ID,
         application_id: None,
         backend_url: None,
+        // The platform plane is internal by construction (CERTPLANE-1):
+        // the fleet's own dial targets never leave the platform CA.
+        exposure: Exposure::Internal,
         created_at: now,
         updated_at: now,
     })

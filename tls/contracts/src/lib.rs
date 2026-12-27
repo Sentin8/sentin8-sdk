@@ -14,6 +14,43 @@
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+/// Certificate exposure of a hostname: who may serve its TLS leaf
+/// (CERTENV-2). The fleet declares it, the domain map records it, and the
+/// TLS resolver reads it to decide whether a cached platform-CA leaf is
+/// still eligible for the hostname.
+///
+/// The default is [`Exposure::Internal`]: an unknown or absent declaration
+/// never enables a public-CA order (the fail-safe direction).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Exposure {
+    /// The platform CA signs the leaf; HTTP-01 short-circuits.
+    #[default]
+    Internal,
+    /// An upstream public CA signs the leaf - the hostname is reachable
+    /// by an unmanaged browser.
+    External,
+}
+
+impl Exposure {
+    /// Stable lowercase name, as carried on the wire.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Internal => "internal",
+            Self::External => "external",
+        }
+    }
+
+    /// Parse a wire value; anything unrecognized is [`Exposure::Internal`]
+    /// (fail-safe: an unknown value never enables a public CA order).
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "external" => Self::External,
+            _ => Self::Internal,
+        }
+    }
+}
+
 /// A hostname → service + tenant mapping. Deduced at runtime by the
 /// domain resolver from `sys.organizations`, `sys.environments`,
 /// and `sys.app_instances` - no `domains` table needed.
@@ -35,6 +72,11 @@ pub struct Mapping {
     pub application_id: Option<Uuid>,
     /// Developer-provided backend URL for app hostnames (app metadata).
     pub backend_url: Option<String>,
+    /// Certificate exposure the fleet declared for this hostname
+    /// (CERTENV-2). Absent on an older answer means [`Exposure::Internal`],
+    /// the fail-safe default.
+    #[serde(default)]
+    pub exposure: Exposure,
     /// Creation timestamp of the deduction record.
     pub created_at: chrono::DateTime<chrono::Utc>,
     /// Last update timestamp of the deduction record.
@@ -50,6 +92,7 @@ impl PartialEq for Mapping {
             && self.env_id == other.env_id
             && self.application_id == other.application_id
             && self.backend_url == other.backend_url
+            && self.exposure == other.exposure
         // Timestamps may differ at sub-second precision across a wire
         // hop; equality is identity+mapping content only.
     }
@@ -76,6 +119,7 @@ mod tests {
             env_id: uuid::Uuid::new_v4(),
             application_id: None,
             backend_url: None,
+            exposure: Exposure::Internal,
             created_at: utc("2026-01-01T00:00:00Z"),
             updated_at: utc("2026-01-01T00:00:00Z"),
         }
@@ -116,5 +160,36 @@ mod tests {
         assert_eq!(v["backend_url"], "https://ebank-backend.example.com");
         let back: Mapping = serde_json::from_value(v).unwrap();
         assert_eq!(back, m);
+    }
+
+    /// CERTENV-2: the exposure rides the mapping wire contract, and an
+    /// answer from an older peer that omits it decodes as the fail-safe
+    /// `Internal`.
+    #[test]
+    fn mapping_exposure_roundtrip_and_default() {
+        let mut m = sample();
+        m.exposure = Exposure::External;
+        let v = serde_json::to_value(&m).unwrap();
+        assert_eq!(v["exposure"], "external");
+        let back: Mapping = serde_json::from_value(v).unwrap();
+        assert_eq!(back.exposure, Exposure::External);
+        assert_eq!(back, m);
+
+        let mut bare = serde_json::to_value(sample()).unwrap();
+        bare.as_object_mut().unwrap().remove("exposure");
+        let back: Mapping = serde_json::from_value(bare).unwrap();
+        assert_eq!(back.exposure, Exposure::Internal);
+    }
+
+    #[test]
+    fn exposure_parse_is_fail_safe() {
+        assert_eq!(Exposure::parse("external"), Exposure::External);
+        assert_eq!(Exposure::parse(" EXTERNAL "), Exposure::External);
+        assert_eq!(Exposure::parse("internal"), Exposure::Internal);
+        assert_eq!(Exposure::parse(""), Exposure::Internal);
+        assert_eq!(Exposure::parse("nonsense"), Exposure::Internal);
+        assert_eq!(Exposure::default(), Exposure::Internal);
+        assert_eq!(Exposure::External.as_str(), "external");
+        assert_eq!(Exposure::Internal.as_str(), "internal");
     }
 }
