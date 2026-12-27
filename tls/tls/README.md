@@ -253,6 +253,11 @@ flowchart TD
   finds it immediately, and the on-demand path mints the other class into
   its own directory (`platform/` vs `{env}/`). An unknown exposure serves
   what is cached and starts a detached lookup; the next handshake enforces.
+  The answer is memoized in the resolver with a 30 s stale-while-revalidate
+  TTL: a stale entry keeps the gate enforced (it is never dropped) while one
+  detached lookup re-resolves the declaration. The host-context cache TTL
+  alone is not enough - it evicted the answer between handshakes, which left
+  a low-traffic hostname on the platform leaf after its declaration flipped.
 
 ## 6. Internal Implementation & Invariants (Private Design)
 

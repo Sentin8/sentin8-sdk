@@ -34,6 +34,14 @@ const FETCH_FAILURE_BACKOFF_S: u64 = 30;
 /// backoff still bounds retry storms independently.
 const CERT_FETCH_WAIT_S: u64 = 90;
 
+/// How long a memoized exposure answer is served before a BACKGROUND
+/// refresh starts (README §6.5). The memo is never dropped on expiry: a
+/// stale answer keeps the gate enforced while the refresh re-resolves the
+/// declaration, so a low-traffic hostname still flips on the first
+/// handshake after the declaration changes (the host-context TTL alone
+/// evicted the answer between handshakes, leaving the gate blind).
+const EXPOSURE_MEMO_TTL_S: u64 = 30;
+
 /// A SNI-aware certificate resolver that fetches certs on-the-fly from
 /// Acme when an unknown SNI arrives.
 ///
@@ -76,6 +84,12 @@ pub struct WildcardCertResolver {
     /// answer is unknown, so a Sys outage cannot spawn a task per
     /// handshake.
     warming: Arc<RwLock<std::collections::HashSet<String>>>,
+    /// Memoized exposure per hostname (`README §6.5`): the handshake path
+    /// reads it synchronously and never blocks on Sys. An entry is kept
+    /// past its TTL (stale-while-revalidate) so the exposure gate keeps
+    /// its answer for a low-traffic hostname; a stale entry starts one
+    /// detached refresh whose answer replaces the memo.
+    exposure: Arc<RwLock<HashMap<String, (Exposure, std::time::Instant)>>>,
 }
 
 /// A loaded leaf together with who signed it. The class decides whether
@@ -121,6 +135,7 @@ impl WildcardCertResolver {
             hosts: None,
             fleet_domain: sentin8_config::DEFAULT_SENTIN8_DOMAIN.to_string(),
             warming: Arc::new(RwLock::new(std::collections::HashSet::new())),
+            exposure: Arc::new(RwLock::new(HashMap::new())),
         };
         for (hostname, (cert_pem, key_pem)) in cert_map {
             resolver.add_cert(hostname, cert_pem, key_pem)?;
@@ -143,6 +158,7 @@ impl WildcardCertResolver {
             failed: Arc::new(RwLock::new(HashMap::new())),
             hosts: None,
             warming: Arc::new(RwLock::new(std::collections::HashSet::new())),
+            exposure: Arc::new(RwLock::new(HashMap::new())),
             fleet_domain: sentin8_config::DEFAULT_SENTIN8_DOMAIN.to_string(),
         }
     }
@@ -227,28 +243,52 @@ impl WildcardCertResolver {
     }
 
     /// The exposure known for `hostname` without any I/O (README §6.5):
-    /// `None` when the host-context cache has no answer yet.
+    /// the resolver's own memo first (never dropped, stale-while-revalidate),
+    /// then the host-context cache (a request to the hostname may already
+    /// have resolved it). `None` only when nothing is known yet.
     fn known_exposure(&self, hostname: &str) -> Option<Exposure> {
-        self.hosts.as_ref()?.cached_exposure(hostname)
+        self.hosts.as_ref()?;
+        let memo = self.exposure.read().get(hostname).copied();
+        if let Some((exposure, at)) = memo {
+            if at.elapsed().as_secs() >= EXPOSURE_MEMO_TTL_S {
+                self.warm_exposure(hostname);
+            }
+            return Some(exposure);
+        }
+        let cached = self.hosts.as_ref()?.cached_exposure(hostname)?;
+        self.exposure
+            .write()
+            .insert(hostname.to_string(), (cached, std::time::Instant::now()));
+        Some(cached)
     }
 
     /// Kick a DETACHED exposure lookup for `hostname` (README §6.5). Runs on
     /// the blocking pool for the same reason the cert fetch does
     /// (README §6): the handshake path must not block a runtime worker
-    /// on a network call. Bounded to one task per hostname while the answer
-    /// is unknown, so a Sys outage cannot spawn a task per handshake.
+    /// on a network call. Bounded to one task per hostname while a lookup
+    /// is in flight, so a Sys outage cannot spawn a task per handshake.
     fn warm_exposure(&self, hostname: &str) {
         let Some(hosts) = self.hosts.clone() else {
             return;
         };
+        if tokio::runtime::Handle::try_current().is_err() {
+            return; // no runtime (test / sync caller) - no detached lookup
+        }
         if !self.warming.write().insert(hostname.to_string()) {
             return; // a lookup is already in flight for this hostname
         }
         let warming = self.warming.clone();
+        let exposure = self.exposure.clone();
         let host = hostname.to_string();
         tokio::task::spawn_blocking(move || {
-            if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                let _ = handle.block_on(hosts.resolve_exposure(&host));
+            let resolved = match tokio::runtime::Handle::try_current() {
+                Ok(handle) => handle.block_on(hosts.resolve_exposure(&host)),
+                Err(_) => None,
+            };
+            if let Some(exp) = resolved {
+                exposure
+                    .write()
+                    .insert(host.clone(), (exp, std::time::Instant::now()));
             }
             warming.write().remove(&host);
         });
@@ -1272,5 +1312,47 @@ mod exposure_gate_tests {
             LeafClass::Upstream,
             "a platform leaf must never displace an already-loaded upstream leaf"
         );
+    }
+
+    /// README §6.5: the exposure memo keeps the answer across the
+    /// host-context TTL - a stale entry still serves its class (so the gate
+    /// stays enforced for a low-traffic hostname) and schedules a refresh
+    /// instead of going blind. Without the memo `known_exposure` returned
+    /// `None` on every handshake > 30 s apart and the platform leaf won.
+    #[test]
+    fn exposure_memo_serves_its_answer_past_the_ttl() {
+        let r = WildcardCertResolver::empty(String::new(), None).with_hosts(
+            crate::context::HostContextResolver::new(
+                crate::cache::MappingCache::new(),
+                "sentin8:test",
+            ),
+        );
+        // Seed the memo as a resolved external answer stamped 60 s ago.
+        r.exposure.write().insert(
+            "auth.demo.example".to_string(),
+            (
+                Exposure::External,
+                std::time::Instant::now() - std::time::Duration::from_secs(60),
+            ),
+        );
+        let known = r.known_exposure("auth.demo.example");
+        assert_eq!(
+            known,
+            Some(Exposure::External),
+            "a stale memo entry must keep the gate enforced"
+        );
+        // A platform leaf for that host is still refused.
+        assert!(r
+            .exact
+            .write()
+            .insert(
+                "auth.demo.example".to_string(),
+                ServedLeaf {
+                    key: dummy_key(),
+                    class: LeafClass::Platform,
+                },
+            )
+            .is_none());
+        assert!(r.exact_for("auth.demo.example", known).is_none());
     }
 }
