@@ -312,7 +312,13 @@ flowchart TD
 - **Combined PEM split.** Acme's cert-download endpoint returns a combined
   PEM (cert chain followed by the private key) for locally-signed domains.
   The split locates the first private-key block and preserves original
-  bytes - no DER re-encoding.
+  bytes - no DER re-encoding. The download's HTTP status is checked BEFORE
+  the body is parsed: a refused download (403 "belongs to another
+  workload", 404) answers a JSON problem document, not a PEM, and parsing
+  it once reported "no private key block found" - hiding the refusal and
+  re-driving the on-demand resolver's retry loop (live incident
+  2026-12-28, platform backlog ACMT-1). The fetcher now reports the HTTP
+  status and the problem detail.
 - **Bootstrap certificates.** Services that must serve TLS before any ACME
   fetch is possible (Sentin8:Acme itself) register pre-issued certs via
   `Sentin8TlsBuilder::bootstrap_cert()`.

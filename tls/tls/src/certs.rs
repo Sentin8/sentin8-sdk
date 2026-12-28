@@ -1068,18 +1068,42 @@ pub async fn request_cert_from_acme(
     //    combined PEM (cert chain followed by the private key) for locally-
     //    signed domains - see `acme::acme::get_cert`. Split it into
     //    separate cert and key buffers.
-    let combined = client
+    let download = client
         .get(cert_url)
         .send()
         .await
-        .map_err(|e| format!("cert download failed: {e}"))?
+        .map_err(|e| format!("cert download failed: {e}"))?;
+    let status = download.status();
+    let combined = download
         .text()
         .await
         .map_err(|e| format!("cert body parse failed: {e}"))?;
-
-    let (cert_pem, key_pem) = split_combined_pem(&combined)?;
+    let (cert_pem, key_pem) = parse_cert_download(cert_url, status, &combined)?;
     tracing::info!(domain, "sentin8-tls: certificate obtained from Acme");
     Ok((cert_pem, key_pem))
+}
+
+/// Turn one certificate-download answer into `(cert_pem, key_pem)`.
+///
+/// The status MUST be checked before the body is parsed: a refused download
+/// (403 "belongs to another workload", 404 unknown certificate) answers a JSON
+/// problem document, not a PEM. Parsing it reported "combined PEM: no private
+/// key block found", which hid the real refusal and sent the on-demand
+/// resolver round the retry loop again (live incident 2026-12-28: an upstream
+/// leaf whose metadata omitted the workload was refused on every download and
+/// the host burned its issuance budget).
+fn parse_cert_download(
+    cert_url: &str,
+    status: reqwest::StatusCode,
+    body: &str,
+) -> Result<(Vec<u8>, Vec<u8>), String> {
+    if !status.is_success() {
+        let detail: String = body.chars().take(200).collect();
+        return Err(format!(
+            "cert download from {cert_url} failed: {status}: {detail}"
+        ));
+    }
+    split_combined_pem(body)
 }
 
 /// Split a combined PEM (cert chain + private key) returned by Acme's
@@ -1101,6 +1125,51 @@ fn split_combined_pem(combined: &str) -> Result<(Vec<u8>, Vec<u8>), String> {
     let cert_pem = combined[..key_start].bytes().collect::<Vec<u8>>();
     let key_pem = combined[key_start..].bytes().collect::<Vec<u8>>();
     Ok((cert_pem, key_pem))
+}
+
+#[cfg(test)]
+mod cert_download_tests {
+    use super::parse_cert_download;
+
+    const COMBINED: &str = "-----BEGIN CERTIFICATE-----\nQUJD\n-----END CERTIFICATE-----\n-----BEGIN PRIVATE KEY-----\nREVG\n-----END PRIVATE KEY-----\n";
+
+    #[test]
+    fn combined_pem_splits_into_chain_and_key() {
+        let (cert, key) =
+            parse_cert_download("https://acme/cert/1", reqwest::StatusCode::OK, COMBINED)
+                .expect("combined PEM splits");
+        assert!(String::from_utf8_lossy(&cert).contains("BEGIN CERTIFICATE"));
+        assert!(String::from_utf8_lossy(&key).contains("BEGIN PRIVATE KEY"));
+    }
+
+    /// A refused download is a non-2xx with a JSON problem body. It must be
+    /// reported as the HTTP refusal it is - never as "no private key block
+    /// found" (which hid the refusal and drove the retry loop).
+    #[test]
+    fn refused_download_reports_the_http_status_not_a_pem_error() {
+        let body = r#"{"detail":"this resource belongs to another workload"}"#;
+        let err = parse_cert_download("https://acme/cert/1", reqwest::StatusCode::FORBIDDEN, body)
+            .expect_err("403 must be an error");
+        assert!(
+            err.contains("403"),
+            "the refusal must name the HTTP status: {err}"
+        );
+        assert!(
+            err.contains("belongs to another workload"),
+            "the refusal must carry the problem detail: {err}"
+        );
+        assert!(
+            !err.contains("no private key block"),
+            "a refused download must never be reported as a malformed PEM: {err}"
+        );
+    }
+
+    #[test]
+    fn not_found_download_reports_404() {
+        let err = parse_cert_download("https://acme/cert/9", reqwest::StatusCode::NOT_FOUND, "{}")
+            .expect_err("404 must be an error");
+        assert!(err.contains("404"), "status reported: {err}");
+    }
 }
 
 #[cfg(test)]
