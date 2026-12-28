@@ -181,7 +181,7 @@ pub fn build_issuer_signed(
     // (#6.24(bstr .cbor MSO)): the suite's MdocUtil.parseMsoDataItem
     // decodes the payload and calls getAsTaggedEncodedCbor - a plain
     // (untagged) MSO map fails 'Failed to parse the MSO from the mdoc
-    // credential' (OIDF-VCIMDOC-1, the live VCI mdoc cells). Both the
+    // credential' (the live VCI mdoc cells). Both the
     // signature input and the wire payload are the SAME tagged bytes -
     // the Sig_structure carries the payload bstr AS ENCODED (ISO
     // 18013-5 9.1.2.4: the COSE payload element is the Tag24 bytes).

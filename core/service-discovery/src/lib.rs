@@ -241,7 +241,7 @@ impl ServiceDiscovery {
 
             // Pub/sub loop with safety poll.
             //
-            // PUBSUB-HANG-1: the change-notification listener runs as a
+            // the change-notification listener runs as a
             // DETACHED task that posts change payloads through a bounded
             // channel; the main loop selects on the channel + the safety
             // timer. A GLIDE pubsub call that never completes (observed
@@ -313,7 +313,7 @@ impl ServiceDiscovery {
                 });
             }
 
-            // POLL-STARVE-1: the safety deadline is a TIME-BASED DUE
+            // the safety deadline is a TIME-BASED DUE
             // CHECK, not a select arm that resets on every message. A
             // select arm with `sleep(safety)` RESTARTS on each loop
             // entry, and `captain:changed` is chatty under load (the

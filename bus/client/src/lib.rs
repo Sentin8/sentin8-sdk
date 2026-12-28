@@ -220,7 +220,7 @@ impl BusClient {
             .map_err(|e| BusError::Decode(e.to_string()))
     }
 
-    /// Publish N events in one call - `POST /v1/produce/batch` (BUS-3,
+    /// Publish N events in one call - `POST /v1/produce/batch` (
     /// bus DESIGN §4.3). Per-row results mirror the batch response: a
     /// failed row carries `error` and no `message_id`; successful rows
     /// carry both `message_id` and `stream`.

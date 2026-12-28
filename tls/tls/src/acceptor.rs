@@ -184,7 +184,7 @@ impl TlsListener {
             }
 
             fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
-                // PQCLIENT-3 (observed live 2026-11-01): the list must
+                // (observed live 2026-11-01): the list must
                 // offer ML_DSA_65 or an ML-DSA client cannot produce its
                 // CertificateVerify - the client sends its certificate
                 // UNSIGNED, the handshake degrades to anonymous, and every

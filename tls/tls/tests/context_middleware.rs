@@ -346,7 +346,7 @@ async fn client_supplied_cert_headers_stripped() {
         .all(|(k, _)| k != "x-sentin8-client-cert-thumbprint"));
 }
 
-/// Repeated header lines survive the strip → inject pipeline (HAIPFIX-1):
+/// Repeated header lines survive the strip → inject pipeline 
 /// the RFC 9449 §4.1 two-line `DPoP` proof shape is the OIDF suite's
 /// forged-request negative - the handler must SEE both lines to reject
 /// the request, so the rebuilt map APPENDS (insert() would collapse the

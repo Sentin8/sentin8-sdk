@@ -470,7 +470,7 @@ pub fn spawn_relay(
             };
             let _ = wakeup;
             // Drain + push until empty. Batches of >1 row go through
-            // `produce_batch` (BUS-3, one HTTP call per drained batch,
+            // `produce_batch` (one HTTP call per drained batch,
             // ≤ 100 rows - the drain cap); a single row keeps the plain
             // `produce` path. Per-row failure semantics are identical in
             // both paths: successes are marked relayed, failures record
@@ -479,7 +479,7 @@ pub fn spawn_relay(
                 match drain_rows(&pool, 100).await {
                     Ok(rows) if rows.is_empty() => break,
                     Ok(rows) => {
-                        // BUS-3: >1 pending row → one `produce_batch` HTTP
+                        // >1 pending row → one `produce_batch` HTTP
                         // call for the whole drain batch (≤ 100 - the drain
                         // cap); a lone row keeps the plain `produce` path.
                         if rows.len() > 1 {
@@ -648,7 +648,7 @@ async fn push_to_bus(
 }
 
 /// Push a drained batch (2..=100 rows) to Bus in ONE `produce_batch` call
-/// (BUS-3, bus DESIGN §4.3 / README §7 - the relay's transport-level batch).
+/// (bus DESIGN §4.3 / README §7 - the relay's transport-level batch).
 /// Returns one outcome per input row, IN ORDER: `None` = produced
 /// (mark relayed), `Some(error)` = that row was rejected (record the
 /// attempt). A transport-level failure of the whole call is returned as

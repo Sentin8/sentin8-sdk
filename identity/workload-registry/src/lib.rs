@@ -631,7 +631,7 @@ mod tests {
     }
 }
 
-// ── Certificate exposure map (TLS-EXPOSURE-1) ─────────────────────────
+// ── Certificate exposure map ─────────────────────────
 //
 // The second enroll-published map: which hostnames may be served by a
 // PUBLIC CA. Same pattern as `m2m:workloads` - enroll-side writer

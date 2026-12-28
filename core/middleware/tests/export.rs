@@ -6,7 +6,7 @@
 //! End-to-end export test: a `tracing` span must arrive at a real OTLP
 //! collector.
 //!
-//! This exists because AIFIRST-8 was previously "done" while nothing was ever
+//! This exists because was previously "done" while nothing was ever
 //! exported: the exporter was built, `init_otel_tracing` was never called, and
 //! no feature enabled it. Unit tests all passed. The only assertion that
 //! catches that class of defect is one that watches a span leave the process.

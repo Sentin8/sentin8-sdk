@@ -4,7 +4,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Pure-Rust PQ certificate VERIFICATION for the post-quantum cert
-//! families (PQCLIENT-1, acme DESIGN "CA families per mode").
+//! families (acme DESIGN "CA families per mode").
 //!
 //! Graviola (the platform's TLS crypto backend) provides the
 //! X25519MLKEM768 key exchange and classical signing/verification, but
@@ -121,7 +121,7 @@ impl SignatureVerificationAlgorithm for MlDsa65Verify {
 /// Pure-Rust SLH-DSA-SHA2-128s certificate-signature verification
 /// (FIPS 205) - the algorithm the PQ ROOT CA's self-signature uses.
 /// The hash-based family: the security anchor stays sound even if
-/// lattice assumptions fall (acme DESIGN PQCA-2).
+/// lattice assumptions fall (acme DESIGN).
 pub static SLH_DSA_SHA2_128S: &dyn SignatureVerificationAlgorithm = &SlhDsaSha2_128sVerify;
 
 #[derive(Debug)]
@@ -157,7 +157,7 @@ impl SignatureVerificationAlgorithm for SlhDsaSha2_128sVerify {
 pub const PQ_VERIFY_ALGS: &[&dyn SignatureVerificationAlgorithm] = &[ML_DSA_65, SLH_DSA_SHA2_128S];
 
 /// Graft the PQ verification algorithms onto a provider's
-/// `WebPkiSupportedAlgorithms` (PQCLIENT-1).
+/// `WebPkiSupportedAlgorithms`.
 ///
 /// Adds ML-DSA-65 + SLH-DSA-SHA2-128s to the `all` list (chain
 /// validation consults it by matching the cert's signature-algorithm

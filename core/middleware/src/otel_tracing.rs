@@ -408,7 +408,7 @@ mod tests {
 
 #[cfg(test)]
 mod export_activation_tests {
-    //! AIFIRST-8: export is a deployment decision with a three-way outcome
+    //! export is a deployment decision with a three-way outcome
     //! (off / on / asked-for-but-unavailable), and the two failure modes it
     //! must not have are silence in either direction: exporting when nobody
     //! asked, and refusing to export when a fleet explicitly asked.

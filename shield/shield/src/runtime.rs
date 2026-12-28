@@ -86,7 +86,7 @@ pub async fn boot_full(
         .await
         .map_err(|e| anyhow::anyhow!("policy engine boot load failed: {e}"))?;
     init_shared_deps(issuer, pool.clone());
-    // BOOTDEAD-1: on a fresh tree the supervisor (captain) reaches this
+    // on a fresh tree the supervisor (captain) reaches this
     // boot step BEFORE any service - including Acme, the certificate
     // minting authority - is spawned (it spawns them itself, after this
     // step). Waiting for the bus client HERE would deadlock the boot:
@@ -836,7 +836,7 @@ pub fn spawn_hot_reload(
     let service = service.to_string();
     tokio::spawn(async move {
         tracing::info!(service, "policy hot-reload consumer starting (SSE)");
-        // BOOTDEAD-1: the client resolution retries INSIDE the loop - a
+        // the client resolution retries INSIDE the loop - a
         // fresh-boot supervisor spawns Acme only after its own boot, so
         // the certificate may not be mintable yet; the consumer keeps
         // resolving (quietly) until it lands. The engine serves from the

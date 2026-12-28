@@ -26,7 +26,7 @@ const FETCH_FAILURE_BACKOFF_S: u64 = 30;
 /// How long a HANDSHAKE may wait for an in-flight on-demand cert mint.
 /// The mint's own bound is 3s connect + 10s total per HTTP hop for a
 /// LOCAL order; the observed worst case (Acme queue + issuer issuance)
-/// is ~15s. An EXTERNAL order (rig `public` mode, RIGMODE-1) rides the
+/// is ~15s. An EXTERNAL order (rig `public` mode) rides the
 /// upstream relay: public-CA http-01 validation takes 10-60s end to end,
 /// so the wait must cover a full validation cycle. 90s (2x the acme
 /// poll window's effective external latency, and 2x the local worst
@@ -468,7 +468,7 @@ impl ResolvesServerCert for WildcardCertResolver {
             }
 
             // No fetch in progress - arm the fetch as a DETACHED task on the
-            // BLOCKING pool (WAITSTARVE-1, observed live 2026-11-01). It
+            // BLOCKING pool (observed live 2026-11-01). It
             // must NOT run inline on the handshake task: when the peer
             // resets mid-handshake, the handshake future is dropped and an
             // inline fetch dies with it (Acme receives new-account then
@@ -476,7 +476,7 @@ impl ResolvesServerCert for WildcardCertResolver {
             // client-gave-up suppress re-issuance for minutes - tls README
             // §6 "the cert fetch is owned by a DETACHED task").
             //
-            // WAITSTARVE-1: it must ALSO not be `tokio::spawn`-ed. resolve()
+            // It must ALSO not be `tokio::spawn`-ed. resolve()
             // runs inside the per-connection handshake task ON A RUNTIME
             // WORKER; a plain tokio::spawn lands the fetch in that SAME
             // worker's LIFO slot, which is worker-private (not stealable).

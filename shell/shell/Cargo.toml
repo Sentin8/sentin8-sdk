@@ -29,7 +29,7 @@ uuid.workspace = true
 sentin8-m2m.workspace = true
 
 sentin8-config.workspace = true
-# CAPTAIN-10 - the health payload carries the build hash alongside version.
+# - the health payload carries the build hash alongside version.
 sentin8-build-info.workspace = true
 sentin8-middleware.workspace = true
 sentin8-tls.workspace = true
@@ -42,7 +42,7 @@ sentin8-openapi.workspace = true
 # relay (build_with_dcr + sentin8_outbox::spawn_relay) at boot step 8b.
 sentin8-bus-client.workspace = true
 sentin8-outbox.workspace = true
-# Audit-journal push loop (§6.8, CC-1): every shell-booted service pushes
+# Audit-journal push loop (§6.8): every shell-booted service pushes
 # its local `{service}.audit_journal` rows to Sys POST /v1/audit.
 sentin8-audit.workspace = true
 utoipa.workspace = true

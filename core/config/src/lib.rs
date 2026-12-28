@@ -118,7 +118,7 @@ pub fn port_pool_high() -> u16 {
     port_pool_low() + PORT_POOL_COUNT - 1
 }
 
-// ── Runtime, log, and state paths (PATHCONV-1, group DESIGN §3.5) ──────
+// ── Runtime, log, and state paths (group DESIGN §3.5) ──────
 //
 // The helpers resolve the conventional directories for both layouts. The
 // packaged (`.deb`) deployment sets the FHS paths explicitly in
@@ -236,7 +236,7 @@ pub fn tls_dir() -> String {
     format!("{}/tls", state_dir())
 }
 
-/// The active TLS post-quantum posture (PQCA-1, group DESIGN - the CA and
+/// The active TLS post-quantum posture (group DESIGN - the CA and
 /// every leaf-bearing surface are namespaced by it).
 ///
 /// Reads `SENTIN8_TLS_PQ_MODE` (the same knob `sentin8-tls`'s crypto
@@ -264,7 +264,7 @@ pub fn pq_mode() -> String {
 }
 
 /// The acme data dir for the ACTIVE pq mode - `{base}/{pq_mode()}`
-/// (PQCA-1: the CA hierarchy, accounts, orders, and certificates all live
+/// (the CA hierarchy, accounts, orders, and certificates all live
 /// under the mode's own directory; a mode flip populates the other
 /// directory from scratch and can never reuse a leaf minted for another
 /// posture). The caller passes the operator-configured base
@@ -284,12 +284,12 @@ pub fn acme_data_dir_mode(base: &str) -> String {
 }
 
 /// The sentin8-tls leaf-cache dir for the ACTIVE pq mode -
-/// `{base}/{pq_mode()}` (PQCA-1: the on-demand server-leaf cache holds
+/// `{base}/{pq_mode()}` (the on-demand server-leaf cache holds
 /// leaves minted under the active transport posture; a stale leaf of a
 /// different family is unreachable by construction). The caller passes
 /// the cache base (`{SENTIN8_SECRETS_DIR}/tls-certs`).
 ///
-/// CERTENV-1: the cache is ALSO namespaced by the issuer environment
+/// the cache is ALSO namespaced by the issuer environment
 /// ([`upstream_env`]) - `{base}/{pq_mode()}/{env}`. A leaf minted against
 /// Let's Encrypt staging is unreachable when the process is pointed at
 /// production, and vice versa, so a directory switch can never serve a
@@ -309,7 +309,7 @@ pub fn tls_cert_cache_dir_mode_for(base: &str, env: &str) -> String {
 }
 
 /// The upstream issuer environment the ACTIVE configuration targets -
-/// `local`, `staging`, `production`, or `custom-{host}` (CERTENV-1).
+/// `local`, `staging`, `production`, or `custom-{host}`.
 ///
 /// This is the identity every issuer-scoped store is namespaced by: the
 /// upstream ACME account, the certificate provenance stamp, and the
@@ -405,7 +405,7 @@ pub fn upstream_env() -> String {
 }
 
 /// The upstream-account directory for the ACTIVE pq mode + issuer
-/// environment - `{acme_data_dir}/{pq_mode()}/upstream/{env}` (CERTENV-1).
+/// environment - `{acme_data_dir}/{pq_mode()}/upstream/{env}`.
 ///
 /// Splitting the account out of the mode root is what makes a directory
 /// switch safe: the account key + kid are bound to the directory that

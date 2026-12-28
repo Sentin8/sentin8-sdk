@@ -24,7 +24,7 @@ use rustls::version::{TLS12, TLS13};
 use rustls_graviola::kx::X25519MLKEM768;
 
 /// Reads `SENTIN8_TLS_PQ_MODE` - delegated to `sentin8_config::pq_mode`
-/// (PQCA-1: ONE resolution for the whole process - the crypto provider,
+/// (ONE resolution for the whole process - the crypto provider,
 /// the CA store, and the leaf cache all agree on the posture). Same
 /// semantics as before the unification: `classical`/`hybrid`/`exclusive`,
 /// anything else resolves to `exclusive`.
@@ -38,7 +38,7 @@ fn pq_mode() -> String {
 /// - `hybrid`: Graviola default (X25519MLKEM768 first, classical fallback).
 /// - `classical`: classical groups only (no ML-KEM) - emergency rollback.
 ///
-/// PQCLIENT-1: every mode's provider carries the PQ VERIFICATION
+/// every mode's provider carries the PQ VERIFICATION
 /// algorithms (ML-DSA-65 + SLH-DSA-SHA2-128s, [`crate::pq_verify`])
 /// grafted onto Graviola's classical set. `classical` includes them
 /// too - verification capability is not mode-dependent (an anchor or
@@ -48,7 +48,7 @@ fn pq_mode() -> String {
 pub fn sentin8_pq_provider() -> CryptoProvider {
     let base = rustls_graviola::default_provider();
     let base = cipher_profile(base);
-    // PQ verification graft (PQCLIENT-1): pure-Rust ML-DSA/SLH-DSA chain
+    // PQ verification graft pure-Rust ML-DSA/SLH-DSA chain
     // + handshake verification over the RustCrypto crates - the service
     // plane verifies PQ-signed certs everywhere the provider reaches
     // (webpki verifiers, reqwest's get_default() path, the acceptor's
@@ -142,7 +142,7 @@ pub fn sentin8_tls_versions() -> Vec<&'static rustls::SupportedProtocolVersion> 
 /// service shell, captain, the CLI, the offline acme modes).
 ///
 /// The installed provider is [`sentin8_pq_provider`] with the
-/// **PQ-aware key provider** wrapped in (PQCA-2 + PQCLIENT-1 + PQCLIENT-2
+/// **PQ-aware key provider** wrapped in (+ 
 /// in one identity):
 /// - X25519MLKEM768 key exchange (mode-profiled),
 /// - ML-DSA-65 handshake signing - an ML-DSA-65 PKCS#8 private key loads
@@ -187,7 +187,7 @@ pub fn install_platform_provider() {
 /// offered key exchange a `classical` fleet cannot accept, and every
 /// handshake failed with `alert 40 (handshake_failure)` while
 /// `openssl s_client` (which offers everything) reached the same host
-/// instantly (TLSCLI-1).
+/// instantly.
 ///
 /// This installer offers the SUPERSET: X25519MLKEM768 first (negotiated
 /// whenever the server is `exclusive` or `hybrid`), with every classical

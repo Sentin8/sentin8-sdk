@@ -145,7 +145,7 @@ pub fn verify_mso_document(
 
     // (2) the MSO payload + digest coverage. The mint WRAPS the MSO in
     // the ISO 18013-5 Tag24 (#6.24(bstr .cbor MSO) - the suite's
-    // parseMsoDataItem reads exactly that form, OIDF-VCIMDOC-1); a
+    // parseMsoDataItem reads exactly that form); a
     // legacy untagged payload (plain MSO map) is accepted as is.
     let payload_mso: Vec<u8> = {
         if payload.len() >= 2 && payload[0] == 0xd8 && payload[1] == 0x18 {

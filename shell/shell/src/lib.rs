@@ -444,7 +444,7 @@ where
             "status": "ok",
             "service": service_type,
             "version": identity,
-            // CAPTAIN-10: the build hash rides the health payload so captain's
+            // the build hash rides the health payload so captain's
             // monitor captures BOTH fields at once - a spawn-seeded stale
             // build_hash (previously captain's own, since the payload carried
             // no `build` key) made `make status` show `{version}.{build_hash}`
@@ -687,7 +687,7 @@ where
     }
 
     // 2. PQ crypto provider before any HTTPS call: the one-call assembly
-    // (PQCLIENT-1) merges the pure-Rust PQ verification algorithms and
+    // merges the pure-Rust PQ verification algorithms and
     // the ML-DSA key provider over the graviola base - the service TLS
     // resolver and every reqwest mTLS client share this install.
     sentin8_tls::crypto::install_platform_provider();
@@ -1097,7 +1097,7 @@ mod tests {
     fn health_handler_payload() {
         // The health factory captures the service type - shape test without
         // spinning the router (keeps the crate dep-light). The payload carries
-        // BOTH `version` and `build` (CAPTAIN-10) so captain's monitor
+        // BOTH `version` and `build` so captain's monitor
         // captures the full `{version}.{build}` display pair in one probe.
         // `version` is the joined identity, `build` the raw hash.
         let payload = serde_json::json!({

@@ -22,7 +22,7 @@ rustls-graviola = "0.4"
 rustls-pemfile = "2"
 tokio-rustls = "0.26"
 rcgen = "0.13"
-# PQCA-2: ML-DSA-65 handshake signing for the PQ cert families. rustls
+# ML-DSA-65 handshake signing for the PQ cert families. rustls
 # 0.23 accepts the ML_DSA_65 SignatureScheme on TLS 1.3 suites
 # (compatible_sigscheme_for_suites: algorithm() == None => tls13 suites);
 # the SigningKey/Signer traits are implemented in this crate's pq_sign.rs.
@@ -32,7 +32,7 @@ getrandom = "0.3"
 # The RNG trait surface the slh-dsa generator consumes (the same
 # rand_core 0.10 the acme `generate_slh_root_key` adapter implements).
 rand_core = { version = "0.10", default-features = false }
-# PQCLIENT-1: SLH-DSA-SHA2-128s certificate VERIFICATION (the PQ root
+# SLH-DSA-SHA2-128s certificate VERIFICATION (the PQ root
 # CA's signature family) - the pure-Rust verifier in pq_verify.rs. Same
 # RustCrypto family and version the acme service mints the root with
 # (`alloc` for the key/signature types; verification itself needs no

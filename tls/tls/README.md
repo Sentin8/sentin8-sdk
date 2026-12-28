@@ -131,11 +131,11 @@ Components:
 - **`TlsConfigBuilder`** (`config.rs`) - builds the `rustls::ClientConfig`
   the SDK's outbound clients (mTLS service calls, auth fetches) present:
   the CA chain, the `{leaf}-tls` client pair, and the PQ-aware provider.
-- **`MlDsa65SigningKey` / `PqKeyProvider`** (`pq_sign.rs`, PQCA-2) - ML-DSA-65
+- **`MlDsa65SigningKey` / `PqKeyProvider`** (`pq_sign.rs`) - ML-DSA-65
   handshake signing: the wrapper probes a PKCS#8 blob for the ML-DSA-65
   OID and resolves it to the in-process signer; classical keys fall through
   to the wrapped (graviola) provider unchanged.
-- **`MlDsa65Verify` / `SlhDsaSha2_128sVerify`** (`pq_verify.rs`, PQCLIENT-1) -
+- **`MlDsa65Verify` / `SlhDsaSha2_128sVerify`** (`pq_verify.rs`) -
   the in-process ML-DSA-65 / SLH-DSA-SHA2-128s `SignatureVerificationAlgorithm`
   impls. Graviola ships classical verification only; these extend its
   `WebPkiSupportedAlgorithms` (the `sentin8_pq_provider()` assembly merges
@@ -287,7 +287,7 @@ flowchart TD
   from client requests before any injection. The only legitimate source of
   client-cert headers is the `PeerClientCert` extension placed by the local
   TLS accept loop.
-- **Repeated header lines are load-bearing (HAIPFIX-1).** The strip →
+- **Repeated header lines are load-bearing.** The strip →
   inject pipeline rebuilds the header map with `append()` for every
   preserved header - a request may lawfully carry REPEATED header lines
   (the two-line `DPoP` proof shape is the RFC 9449 §4.1 forged-request
@@ -344,7 +344,7 @@ flowchart TD
   post-backoff retry lands, turning one transient ACME hiccup into a
   ~3 min service-wide TLS outage for that hostname (observed: BFF→fdx
   502s across a whole e2e flow, recovery only via a later handshake).
-- **WAITSTARVE-1 - the armed fetch must never park on the runtime.**
+- **The armed fetch must never park on the runtime.**
   `resolve()` runs inside the per-connection handshake task on a runtime
   worker. A `tokio::spawn`-ed fetch lands in the SAME worker's LIFO slot
   (worker-private, not stealable), and the first-touch hold's inline

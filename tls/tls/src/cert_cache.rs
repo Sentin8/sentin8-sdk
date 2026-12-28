@@ -26,9 +26,9 @@ use std::path::PathBuf;
 const DEFAULT_CACHE_MAX: usize = 256;
 
 /// The leaf-cache dir: `{SENTIN8_SECRETS_DIR}/tls-certs/{pq_mode}/{env}/`
-/// (PQCA-1: per-mode namespacing - the cache holds leaves minted under the
+/// (per-mode namespacing - the cache holds leaves minted under the
 /// ACTIVE transport posture; a leaf of a different family lives in a
-/// different directory and is unreachable by construction. CERTENV-1: the
+/// different directory and is unreachable by construction.: the
 /// same directory is namespaced by the issuer environment, so a leaf
 /// minted against Let's Encrypt staging is unreachable when the process is
 /// pointed at production, and vice versa). Mirrors the m2m-credentials
@@ -51,7 +51,7 @@ pub fn tls_cert_cache_max() -> usize {
 
 /// The dir for PLATFORM-CA leaves - `{base}/{pq_mode}/platform/`.
 ///
-/// CERTENV-1: a cache directory is keyed by WHO SIGNED the leaf, not by
+/// a cache directory is keyed by WHO SIGNED the leaf, not by
 /// whatever upstream the process happens to be configured against.
 ///
 /// The distinction matters because the two leaf kinds have different
@@ -180,7 +180,7 @@ pub fn read_leaf_for(
 /// mint - the in-memory registration already succeeded and the next boot
 /// simply re-mints on demand (load-or-mint, never load-only).
 ///
-/// CERTENV-1: the pair goes where its ISSUER says it belongs - a
+/// the pair goes where its ISSUER says it belongs - a
 /// platform-CA leaf into the shared `platform/` dir, an upstream leaf into
 /// the active environment's dir. Reading the issuer off the chain that was
 /// actually downloaded is the only trustworthy statement of provenance;
@@ -243,7 +243,7 @@ pub fn scan_cache() -> Vec<CachedLeaf> {
     // (mtime, hostname, cert_path, key_path, class) - collect then sort
     // newest first.
     let mut found: Vec<(std::time::SystemTime, String, PathBuf, PathBuf, LeafClass)> = Vec::new();
-    // CERTENV-1: the sharing rule is per-DIRECTORY, not per-leaf.
+    // the sharing rule is per-DIRECTORY, not per-leaf.
     //
     //  - the shared `platform/` dir is ALWAYS scanned: those leaves are
     //    signed by the platform CA and are valid under any upstream
@@ -324,7 +324,7 @@ pub fn scan_cache() -> Vec<CachedLeaf> {
         .collect()
 }
 
-/// Whether a PEM chain's LEAF was signed by the platform CA (CERTENV-1).
+/// Whether a PEM chain's LEAF was signed by the platform CA.
 ///
 /// Looks for the marker the CA builder stamps into the intermediate's
 /// subject (`OU=Sentin8:ACME`) in the chain's ISSUER block. A marker test,
@@ -571,7 +571,7 @@ mod tests {
         std::env::remove_var("SENTIN8_SECRETS_DIR");
     }
 
-    /// CERTENV-1: switching issuer environments is NON-DESTRUCTIVE, and a
+    /// switching issuer environments is NON-DESTRUCTIVE, and a
     /// platform-CA leaf keeps serving across the switch.
     ///
     /// The two properties that matter:

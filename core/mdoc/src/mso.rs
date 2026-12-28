@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 pub const MSO_VERSION: &str = "1.0";
 
 /// The MSO `digestAlgorithm` member (the suite warns on anything but
-/// SHA-256 - `WarnIfMdocDigestAlgorithmNotSha256`, HAIP-8).
+/// SHA-256 - `WarnIfMdocDigestAlgorithmNotSha256`).
 pub const DIGEST_ALGORITHM: &str = "SHA-256";
 
 /// A tdate value (ISO 18013-5 §5.1): full-date, second precision, UTC

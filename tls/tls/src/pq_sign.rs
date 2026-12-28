@@ -4,7 +4,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! ML-DSA-65 TLS handshake signing for the post-quantum CA families
-//! (PQCA-2, acme DESIGN "CA families per mode").
+//! (acme DESIGN "CA families per mode").
 //!
 //! The PQ cert families (`hybrid`, `exclusive`) mint ML-DSA-65-signed
 //! leaves. rustls 0.23 carries them end to end:
@@ -156,7 +156,7 @@ impl Signer for MlDsa65Signer {
 }
 
 /// A [`KeyProvider`] that understands ML-DSA keys in addition to the
-/// wrapped provider's classical keys (PQCA-2).
+/// wrapped provider's classical keys.
 ///
 /// `load_private_key` probes the PKCS#8 algorithm OID: an ML-DSA-65
 /// seed-encoded key resolves to [`MlDsa65SigningKey`]; anything else
