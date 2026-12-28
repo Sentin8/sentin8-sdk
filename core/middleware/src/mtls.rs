@@ -199,6 +199,73 @@ pub fn build_plain_client() -> Result<reqwest::Client, String> {
         .map_err(|e| format!("failed to build plain client: {e}"))
 }
 
+/// A **streaming** mTLS client that also carries the egress guard
+/// (design §3.14): `https` only, no redirects, and the interior-address
+/// DNS refusal.
+///
+/// For a caller that fetches a tenant-supplied URL AND presents a platform
+/// workload identity on the same request (an AI provider edge that
+/// terminates mTLS in-process). The guard clamps the transport; the
+/// identity stays the caller's.
+pub fn build_mtls_streaming_client_egress_guarded(
+    config: &MtlsConfig,
+) -> Result<reqwest::Client, String> {
+    let builder = mtls_builder(config)?;
+    crate::outbound_fetch::apply_egress_guard(builder)
+        .and_then(|b| {
+            b.build().map_err(|e| {
+                crate::outbound_fetch::EgressError::Transport(e.to_string())
+            })
+        })
+        .map_err(|e| format!("failed to build egress-guarded streaming mTLS client: {e}"))
+}
+
+/// A bounded mTLS client that also carries the egress guard (design §3.14).
+///
+/// For a caller that fetches a tenant-supplied provider URL AND presents a
+/// platform workload identity (a delivery provider whose `base_url` is
+/// tenant-configured). The guard clamps the transport; the identity stays
+/// the caller's.
+pub fn build_mtls_client_egress_guarded(config: &MtlsConfig) -> Result<reqwest::Client, String> {
+    let builder = mtls_builder(config)?;
+    crate::outbound_fetch::apply_egress_guard(builder)
+        .and_then(|b| {
+            b.build().map_err(|e| {
+                crate::outbound_fetch::EgressError::Transport(e.to_string())
+            })
+        })
+        .map_err(|e| format!("failed to build egress-guarded mTLS client: {e}"))
+}
+
+/// The shared mTLS `ClientBuilder` (CA bundle, client identity, rustls TLS,
+/// bounded connect timeout).
+fn mtls_builder(config: &MtlsConfig) -> Result<reqwest::ClientBuilder, String> {
+    config.validate_paths()?;
+
+    let ca_cert =
+        std::fs::read(&config.ca_cert_path).map_err(|e| format!("failed to read CA cert: {e}"))?;
+    let client_cert = std::fs::read(&config.client_cert_path)
+        .map_err(|e| format!("failed to read client cert: {e}"))?;
+    let client_key = std::fs::read(&config.client_key_path)
+        .map_err(|e| format!("failed to read client key: {e}"))?;
+
+    let ca_cert_obj = reqwest::Certificate::from_pem(&ca_cert)
+        .map_err(|e| format!("failed to parse CA cert: {e}"))?;
+
+    let mut identity_pem = client_cert;
+    identity_pem.extend_from_slice(&client_key);
+    let identity = reqwest::Identity::from_pem(&identity_pem)
+        .map_err(|e| format!("failed to build client identity: {e}"))?;
+
+    Ok(reqwest::Client::builder()
+        .use_rustls_tls()
+        .add_root_certificate(ca_cert_obj)
+        .identity(identity)
+        .danger_accept_invalid_certs(false)
+        .https_only(true)
+        .connect_timeout(std::time::Duration::from_secs(5)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

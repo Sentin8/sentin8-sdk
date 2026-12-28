@@ -57,6 +57,14 @@ const HEADER_CLIENT_CERT_SUBJECT: &str = "x-sentin8-client-cert-subject";
 const HEADER_CLIENT_CERT_THUMBPRINT: &str = "x-sentin8-client-cert-thumbprint";
 const HEADER_CLIENT_CERT_ISSUER: &str = "x-sentin8-client-cert-issuer";
 const HEADER_CLIENT_CERT_CHAIN: &str = "x-sentin8-client-cert-chain";
+/// The authoritative client address (design §3.7): stripped on the way in
+/// and injected by this middleware only.
+const HEADER_CLIENT_IP: &str = "x-sentin8-client-ip";
+/// The L7 bridge's forwarded client address: stripped on the way in, read
+/// ONLY when the peer certificate is the ingress bridge identity. Never
+/// forwarded downstream (an interior service trusts only the injected
+/// `X-Sentin8-Client-Ip`).
+const HEADER_FORWARDED_ADDRESS: &str = "x-sentin8-forwarded-client-ip";
 
 /// All `X-Sentin8-*` headers that the middleware strips from client requests
 /// before injecting its own.
@@ -72,6 +80,8 @@ const SENTIN8_HEADERS: &[&str] = &[
     HEADER_CLIENT_CERT_THUMBPRINT,
     HEADER_CLIENT_CERT_ISSUER,
     HEADER_CLIENT_CERT_CHAIN,
+    HEADER_CLIENT_IP,
+    HEADER_FORWARDED_ADDRESS,
 ];
 
 /// Resolves the `Host` header to a `Mapping` (host context): exact cache
@@ -490,6 +500,11 @@ pub async fn context_middleware(
         }
         let correlation_id = Uuid::new_v4().to_string();
         inject_header(&mut new_headers, HEADER_CORRELATION_ID, &correlation_id);
+        // the authoritative client address (still injected on the
+        // health bypass - a rate limiter reads it).
+        if let Some(addr) = resolved_client_ip(request.extensions().get::<crate::resolver::PeerAddr>(), &headers) {
+            inject_header(&mut new_headers, HEADER_CLIENT_IP, &addr);
+        }
 
         let (mut parts, body) = request.into_parts();
         parts.headers = new_headers;
@@ -552,6 +567,15 @@ pub async fn context_middleware(
         inject_client_cert_headers(&mut new_headers, &peer.der);
     }
 
+    // the authoritative client address. A registered proxy's PROXY
+    // v2 source wins; otherwise the L7 bridge's forwarded address (only when
+    // the peer certificate is the ingress bridge identity); otherwise the
+    // TCP peer. A client-supplied copy was stripped above.
+    if let Some(addr) = resolved_client_ip(request.extensions().get::<crate::resolver::PeerAddr>(), &headers)
+    {
+        inject_header(&mut new_headers, HEADER_CLIENT_IP, &addr);
+    }
+
     // 5. Forward the request with the new headers.
     let (mut parts, body) = request.into_parts();
     parts.headers = new_headers;
@@ -568,7 +592,38 @@ pub async fn context_middleware(
     Ok(response)
 }
 
+/// Resolve the authoritative client address (design §3.7) from the
+/// per-connection facts and the (already stripped) request headers.
+///
+/// Returns the IP string to inject as `X-Sentin8-Client-Ip`, or `None` when
+/// the connection carried no address facts (a plain-HTTP dev listener).
+fn resolved_client_ip(
+    facts: Option<&crate::resolver::PeerAddr>,
+    request_headers: &HeaderMap,
+) -> Option<String> {
+    let facts = facts?;
+    // 1. A registered proxy's PROXY v2 source wins (recorded per connection
+    //    by the accept loop; a non-proxy peer's header never got here).
+    if let Some(ip) = facts.proxy_client_ip {
+        return Some(ip.to_string());
+    }
+    // 2. The L7 bridge's forwarded address, honoured only when the peer
+    //    certificate is the ingress bridge identity.
+    if facts.bridge_authorized {
+        if let Some(addr) = request_headers
+            .get(HEADER_FORWARDED_ADDRESS)
+            .and_then(|v| v.to_str().ok())
+            .and_then(crate::proxy_protocol::header_client_ip)
+        {
+            return Some(addr.to_string());
+        }
+    }
+    // 3. The TCP peer.
+    Some(facts.tcp_peer.to_string())
+}
+
 fn inject_header(headers: &mut HeaderMap, name: &str, value: &str) {
+
     if let (Ok(hname), Ok(hvalue)) = (
         HeaderName::from_bytes(name.as_bytes()),
         HeaderValue::from_str(value),
@@ -602,6 +657,12 @@ fn inject_client_cert_headers(headers: &mut HeaderMap, cert_der: &[u8]) {
     if let Some(issuer) = extract_cn(cert_der, false) {
         inject_header(headers, HEADER_CLIENT_CERT_ISSUER, &issuer);
     }
+}
+
+/// Best-effort subject CN extraction from a DER certificate - the workload
+/// identity (`m2m-{workload}`) the handshake presented (design §3.7).
+pub fn peer_cert_subject(der: &[u8]) -> Option<String> {
+    extract_cn(der, true)
 }
 
 /// Best-effort CN extraction from a DER certificate (subject when

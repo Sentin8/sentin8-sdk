@@ -50,6 +50,60 @@ pub const ENV_ENROLLMENT: &str = "SENTIN8_BOOTSTRAP_ENROLLMENT";
 /// generated at (captain stamps; acme re-stamps with its own receive time -
 /// both are validated for freshness).
 pub const ENV_ENROLLMENT_TS: &str = "SENTIN8_BOOTSTRAP_ENROLLMENT_TS";
+/// Environment variable naming the service the enrollment claim is scoped to.
+/// The claim is valid only for this service's own workloads.
+pub const ENV_ENROLLMENT_SERVICE: &str = "SENTIN8_BOOTSTRAP_SERVICE";
+/// The per-service enrollment claim (design §3.2):
+/// `hex(HMAC-SHA256(secret, "sentin8-enroll-v1|" + service_type))`.
+///
+/// A child process never holds the raw secret. It holds a claim that is
+/// valid only for its own service, and acme mints only workloads that
+/// service owns.
+pub const CLAIM_DOMAIN_SEPARATOR: &str = "sentin8-enroll-v1|";
+
+/// Derive the enrollment claim for `service_type` from the enrollment
+/// `secret` (the captain-sealed record value).
+///
+/// # Examples
+///
+/// ```
+/// let claim = sentin8_config::bootstrap::derive_claim("secret", "sentin8:auth");
+/// assert_eq!(claim.len(), 64); // hex SHA-256
+/// assert_ne!(claim, sentin8_config::bootstrap::derive_claim("secret", "sentin8:sys"));
+/// ```
+pub fn derive_claim(secret: &str, service_type: &str) -> String {
+    use hmac::Mac as _;
+    type HmacSha256 = hmac::Hmac<sha2::Sha256>;
+    let mut mac =
+        HmacSha256::new_from_slice(secret.as_bytes()).expect("HMAC-SHA256 accepts any key length");
+    mac.update(CLAIM_DOMAIN_SEPARATOR.as_bytes());
+    mac.update(service_type.as_bytes());
+    hex::encode(mac.finalize().into_bytes())
+}
+
+/// Verify a presented enrollment claim for `service_type` against the
+/// enrollment `secret`, in constant time.
+pub fn verify_claim(secret: &str, service_type: &str, presented: &str) -> bool {
+    if secret.is_empty() || service_type.is_empty() || presented.is_empty() {
+        return false;
+    }
+    let expected = derive_claim(secret, service_type);
+    constant_time_eq(expected.as_bytes(), presented.as_bytes())
+}
+
+/// Constant-time byte comparison. A length difference is not secret, so the
+/// length check returns early; equal-length inputs always take the same time.
+pub fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
 /// Enrollment secret TTL in seconds. Short on purpose: the credential only
 /// bridges the window between a process spawn and its first successful
 /// DCR; a fleet-wide re-roll regenerates it.
@@ -114,5 +168,33 @@ mod tests {
     #[test]
     fn claim_invalid_future_beyond_skew() {
         assert!(!claim_is_valid("abc", now() + CLOCK_SKEW_SECS + 60));
+    }
+
+    #[test]
+    fn derive_claim_is_a_hex_hmac_scoped_to_the_service() {
+        let a = derive_claim("secret", "sentin8:auth");
+        let b = derive_claim("secret", "sentin8:sys");
+        assert_eq!(a.len(), 64, "hex SHA-256 is 64 chars");
+        assert_ne!(a, b, "a claim is valid only for its own service");
+        assert_ne!(a, derive_claim("other-secret", "sentin8:auth"));
+    }
+
+    #[test]
+    fn verify_claim_accepts_only_the_matching_service() {
+        let secret = "captain-secret";
+        let claim = derive_claim(secret, "sentin8:auth");
+        assert!(verify_claim(secret, "sentin8:auth", &claim));
+        assert!(!verify_claim(secret, "sentin8:sys", &claim));
+        assert!(!verify_claim(secret, "sentin8:auth", "00"));
+        assert!(!verify_claim("", "sentin8:auth", &claim));
+        assert!(!verify_claim(secret, "", &claim));
+        assert!(!verify_claim(secret, "sentin8:auth", ""));
+    }
+
+    #[test]
+    fn constant_time_eq_is_a_plain_equality() {
+        assert!(constant_time_eq(b"abc", b"abc"));
+        assert!(!constant_time_eq(b"abc", b"abd"));
+        assert!(!constant_time_eq(b"abc", b"ab"));
     }
 }

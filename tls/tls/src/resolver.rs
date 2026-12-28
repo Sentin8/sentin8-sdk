@@ -139,10 +139,15 @@ impl Sentin8Tls {
             .unwrap_or_else(|| addr.to_string());
         tracing::info!("sentin8-tls: serving HTTPS on {local_addr}");
 
+        // The registered proxy instance addresses - the only peers whose
+        // PROXY v2 header the acceptor honours (design §3.7 rule 1). The
+        // discovery snapshot refreshes itself; the list is read per accept.
+        let discovery = self.cert_resolver.discovery_handle();
+
         loop {
             tokio::select! {
                 accept_result = listener.accept() => {
-                    let (tcp_stream, peer_addr) = match accept_result {
+                    let (mut tcp_stream, peer_addr) = match accept_result {
                         Ok(s) => s,
                         Err(e) => {
                             tracing::debug!(error = %e, "sentin8-tls: accept failed");
@@ -154,7 +159,32 @@ impl Sentin8Tls {
                     // loop (tls README §6 - bounded inbound connections).
                     let tls = listener.tls_acceptor().clone();
                     let app = app.clone();
+                    let proxy_ips = discovery
+                        .as_ref()
+                        .map(|d| registered_proxy_ips(d))
+                        .unwrap_or_default();
                     tokio::spawn(async move {
+                        // read the PROXY v2 header when the TCP peer
+                        // is a registered proxy instance. The header is
+                        // consumed before the TLS handshake (design §3.7
+                        // rule 1); a header from any other peer is ignored
+                        // and the peer's own address is used.
+                        let proxy_header = match crate::proxy_protocol::read_proxy_v2(
+                            &mut tcp_stream,
+                            peer_addr.ip(),
+                            &proxy_ips,
+                        )
+                        .await
+                        {
+                            Ok(h) => h,
+                            Err(e) => {
+                                tracing::debug!(
+                                    error = %e, peer = %peer_addr,
+                                    "sentin8-tls: PROXY v2 header refused - closing connection"
+                                );
+                                return;
+                            }
+                        };
                         let tls_stream = match tls.accept(tcp_stream).await {
                             Ok(s) => s,
                             Err(e) => {
@@ -166,7 +196,25 @@ impl Sentin8Tls {
                                 return;
                             }
                         };
-                        serve_tls_stream(tls_stream, app).await;
+                        // the per-connection client-address facts.
+                        // The PROXY v2 source (when a registered proxy sent
+                        // one) and the TCP peer; the L7 bridge's forwarded
+                        // address is resolved per request (it rides an HTTP
+                        // header, design §3.7 rule 2) against the peer
+                        // certificate below.
+                        let peer_subject = tls_stream
+                            .peer_cert_der()
+                            .and_then(|der| crate::context::peer_cert_subject(&der));
+                        let addr_facts = PeerAddr {
+                            tcp_peer: peer_addr.ip(),
+                            proxy_client_ip: proxy_header.map(|h| h.client.ip()),
+                            bridge_authorized: peer_subject.as_deref()
+                                == Some(&format!(
+                                    "m2m-{}",
+                                    crate::proxy_protocol::INGRESS_BRIDGE_WORKLOAD
+                                )),
+                        };
+                        serve_tls_stream(tls_stream, app, addr_facts).await;
                     });
                 }
                 _ = sentin8_middleware::shutdown_signal(shutdown_signal_name) => {
@@ -179,6 +227,34 @@ impl Sentin8Tls {
     }
 }
 
+/// The per-connection client-address facts (design §3.7).
+///
+/// Stashed as the per-connection middleware state; the `X-Sentin8-Client-Ip`
+/// header is resolved from these facts per request.
+#[derive(Debug, Clone, Copy)]
+pub struct PeerAddr {
+    /// The TCP peer address of the connection.
+    pub tcp_peer: std::net::IpAddr,
+    /// The PROXY v2 header's source address, when a registered proxy sent
+    /// one. `None` otherwise.
+    pub proxy_client_ip: Option<std::net::IpAddr>,
+    /// Whether the connection's client certificate is the ingress bridge
+    /// identity (the only certificate that may supply a forwarded client
+    /// address, design §3.7 rule 2).
+    pub bridge_authorized: bool,
+}
+
+/// The registered proxy instance IPs from the discovery snapshot.
+fn registered_proxy_ips(
+    discovery: &sentin8_service_discovery::ServiceDiscovery,
+) -> Vec<std::net::IpAddr> {
+    discovery
+        .list("sentin8:proxy")
+        .into_iter()
+        .filter_map(|i| i.local_ip.parse::<std::net::IpAddr>().ok())
+        .collect()
+}
+
 /// Serve one established TLS stream on the axum app.
 ///
 /// Sets an HTTP/1 header read timeout (with a `TokioTimer` - hyper's
@@ -189,6 +265,7 @@ impl Sentin8Tls {
 async fn serve_tls_stream(
     tls_stream: tokio_rustls::server::TlsStream<tokio::net::TcpStream>,
     app: axum::Router,
+    addr_facts: PeerAddr,
 ) {
     // Extract the client certificate (when optional client auth is enabled
     // and the client presented one) and stash it as a request extension so
@@ -201,6 +278,11 @@ async fn serve_tls_stream(
         peer,
         promote_peer_cert,
     ));
+    // The per-connection client-address facts.
+    let app = app.layer(axum::middleware::from_fn_with_state(
+        addr_facts,
+        promote_peer_addr,
+    ));
     let svc = TowerToHyperService::new(app);
     let io = hyper_util::rt::TokioIo::new(tls_stream);
     let _ = hyper_util::server::conn::auto::Builder::new(hyper_util::rt::TokioExecutor::new())
@@ -209,6 +291,18 @@ async fn serve_tls_stream(
         .header_read_timeout(HEADER_READ_TIMEOUT)
         .serve_connection_with_upgrades(io, svc)
         .await;
+}
+
+/// Insert the per-connection client-address facts into the request
+/// extensions - carried as middleware state, exactly like the peer
+/// certificate.
+async fn promote_peer_addr(
+    axum::extract::State(facts): axum::extract::State<PeerAddr>,
+    mut req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    req.extensions_mut().insert(facts);
+    next.run(req).await
 }
 
 /// Idle bound for inbound HTTP/1 connections: the window a silent peer may
@@ -361,6 +455,7 @@ impl Sentin8TlsBuilder {
         let cert_resolver = Arc::new(
             WildcardCertResolver::empty(config.acme_directory_url.clone(), discovery.clone())
                 .with_fleet_domain(config.sentin8_domain.clone())
+                .with_service_identity(self.service_identity.clone())
                 .with_hosts(host_context_resolver.clone()),
         );
 

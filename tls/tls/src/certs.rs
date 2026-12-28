@@ -79,6 +79,11 @@ pub struct WildcardCertResolver {
     /// ownership predicate - an explicit value so the gate does not depend
     /// on the process environment.
     fleet_domain: String,
+    /// The embedding service's identity (e.g. `sentin8:auth`). Names the
+    /// cert-bound `{dash}-tls` workload whose certificate the Acme fetcher
+    /// presents - the caller's identity on the ACME issuance protocol
+    /// (design §3.1). Empty in tests and standalone resolvers.
+    service_identity: String,
     /// Hostnames whose exposure warm-up task is already running
     /// (README §6.5): bounds one detached lookup per hostname while the
     /// answer is unknown, so a Sys outage cannot spawn a task per
@@ -134,6 +139,7 @@ impl WildcardCertResolver {
             failed: Arc::new(RwLock::new(HashMap::new())),
             hosts: None,
             fleet_domain: sentin8_config::DEFAULT_SENTIN8_DOMAIN.to_string(),
+            service_identity: String::new(),
             warming: Arc::new(RwLock::new(std::collections::HashSet::new())),
             exposure: Arc::new(RwLock::new(HashMap::new())),
         };
@@ -160,7 +166,16 @@ impl WildcardCertResolver {
             warming: Arc::new(RwLock::new(std::collections::HashSet::new())),
             exposure: Arc::new(RwLock::new(HashMap::new())),
             fleet_domain: sentin8_config::DEFAULT_SENTIN8_DOMAIN.to_string(),
+            service_identity: String::new(),
         }
+    }
+
+    /// Set the embedding service's identity (e.g. `sentin8:auth`). The Acme
+    /// fetcher presents that service's `{dash}-tls` certificate - the
+    /// caller identity the issuance protocol authenticates (design §3.1).
+    pub fn with_service_identity(mut self, identity: impl Into<String>) -> Self {
+        self.service_identity = identity.into();
+        self
     }
 
     /// Set the fleet root domain the on-demand mint gate compares against
@@ -179,6 +194,13 @@ impl WildcardCertResolver {
     pub fn with_hosts(mut self, hosts: crate::context::HostContextResolver) -> Self {
         self.hosts = Some(hosts);
         self
+    }
+
+    /// The service-discovery snapshot handle: the TLS accept loop
+    /// reads the registered proxy instance addresses from it to decide
+    /// whether a connection's PROXY v2 header is honoured.
+    pub fn discovery_handle(&self) -> Option<sentin8_service_discovery::ServiceDiscovery> {
+        self.discovery.clone()
     }
 
     /// Register a certificate on-the-fly. Wildcard hostnames (`*.foo`)
@@ -509,6 +531,7 @@ impl ResolvesServerCert for WildcardCertResolver {
             let failed = self.failed.clone();
             let hosts = self.hosts.clone();
             let fleet_domain = self.fleet_domain.clone();
+            let service_identity = self.service_identity.clone();
             let backoff = std::time::Duration::from_secs(FETCH_FAILURE_BACKOFF_S);
 
             tracing::info!(hostname = %hostname, "sentin8-tls: fetching cert on-demand");
@@ -524,9 +547,15 @@ impl ResolvesServerCert for WildcardCertResolver {
                     if !mint_allowed(hosts.as_ref(), &fleet_domain, &fetch_hostname).await {
                         return Err(MintFailure::NotOwned);
                     }
-                    request_cert_from_acme(&acme_url, &acme_sni, acme_addr, &fetch_hostname)
-                        .await
-                        .map_err(MintFailure::Acme)
+                    request_cert_from_acme(
+                        &acme_url,
+                        &acme_sni,
+                        acme_addr,
+                        &fetch_hostname,
+                        &service_identity,
+                    )
+                    .await
+                    .map_err(MintFailure::Acme)
                 });
                 match fetched {
                     Ok((cert_pem, key_pem)) => {
@@ -858,6 +887,7 @@ pub async fn request_cert_from_acme(
     sni_host: &str,
     socket_addr: std::net::SocketAddr,
     domain: &str,
+    service_identity: &str,
 ) -> Result<(Vec<u8>, Vec<u8>), String> {
     tracing::info!(domain, "sentin8-tls: requesting certificate from Acme");
 
@@ -872,10 +902,50 @@ pub async fn request_cert_from_acme(
         Some((host, _)) if !host.is_empty() => host,
         _ => sni_host,
     };
-    let client = reqwest::Client::builder()
+    let mut builder = reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(3))
         .timeout(std::time::Duration::from_secs(10))
-        .resolve(pinned_domain, socket_addr)
+        .resolve(pinned_domain, socket_addr);
+    // (design §3.1): issuance is a certificate-authenticated internal
+    // protocol. The caller's identity is its `{dash}-tls` workload client
+    // certificate - the same identity every other platform call uses. Acme
+    // verifies it at the TLS layer and injects the
+    // `X-Sentin8-Client-Cert-Subject` header the issuance gate reads.
+    if !service_identity.is_empty() {
+        let workload = format!(
+            "{}-tls",
+            sentin8_config::service_dash_form(service_identity)
+        );
+        let ca_path = sentin8_m2m::platform_ca_path();
+        match sentin8_m2m::ensure_workload_certificate(
+            &sentin8_config::Sentin8Config::from_env().sentin8_auth_issuer(),
+            &workload,
+            &ca_path,
+        )
+        .await
+        {
+            Ok(cert) => {
+                let ca_pem =
+                    std::fs::read(&cert.ca_cert_path).map_err(|e| format!("read CA cert: {e}"))?;
+                let ca_obj = reqwest::Certificate::from_pem(&ca_pem)
+                    .map_err(|e| format!("parse CA cert: {e}"))?;
+                let mut identity_pem = cert.cert_pem.as_bytes().to_vec();
+                identity_pem.extend_from_slice(cert.key_pem.as_bytes());
+                let identity = reqwest::Identity::from_pem(&identity_pem)
+                    .map_err(|e| format!("build issuance identity: {e}"))?;
+                builder = builder.add_root_certificate(ca_obj).identity(identity);
+            }
+            Err(e) => {
+                // Fail-closed: an issuance without the workload identity is
+                // a 401 at Acme. Surface the mint failure rather than an
+                // opaque handshake rejection.
+                return Err(format!(
+                    "issuance identity for '{workload}' unavailable: {e}"
+                ));
+            }
+        }
+    }
+    let client = builder
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
 
@@ -929,19 +999,8 @@ pub async fn request_cert_from_acme(
         })
     }
 
-    // 1. New account
-    let account_url = format!("{}/new-account", acme_sibling_url(acme_directory_url));
-    let account_resp = send_json(
-        &client,
-        reqwest::Method::POST,
-        &account_url,
-        Some(serde_json::json!({"termsOfServiceAgreed": true, "contact": []})),
-    )
-    .await?;
-
-    let _account_id = account_resp.get("id").ok_or("new-account: missing id")?;
-
-    // 2. New order
+    // 1. New order. The workload certificate IS the account (design §3.1) -
+    //    there is no account registration step.
     let order_url = format!("{}/new-order", acme_sibling_url(acme_directory_url));
     let order_resp = send_json(
         &client,

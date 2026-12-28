@@ -60,6 +60,7 @@ pub mod context;
 pub mod crypto;
 pub mod pq_sign;
 pub mod pq_verify;
+pub mod proxy_protocol;
 pub mod resolver;
 pub mod tcp;
 

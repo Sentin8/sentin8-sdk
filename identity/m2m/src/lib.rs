@@ -359,13 +359,15 @@ fn acme_base_url(sentin8_auth_base_url: &str) -> String {
 /// transport).
 ///
 /// First-boot enrollment channel: the captain-brokered bootstrap
-/// enrollment secret. A workload on its very first boot holds no cert and
-/// no token - without this claim acme would 401 the mint. Captain injects
-/// `SENTIN8_BOOTSTRAP_ENROLLMENT(+_TS)` into every child process;
-/// forwarding them as request headers lets acme verify the claim LOCALLY
-/// against its own injected copy. Present only when the env is actually
-/// set (re-issuance paths that already hold a cert authenticate via their
-/// bearer instead).
+/// enrollment claim (design §3.2). A workload on its very first boot holds
+/// no cert and no token - without this claim acme would 401 the mint.
+///
+/// Captain injects a per-service CLAIM (`SENTIN8_BOOTSTRAP_ENROLLMENT`,
+/// `HMAC-SHA256(secret, "sentin8-enroll-v1|" + service_type)`) and the
+/// service it is scoped to (`SENTIN8_BOOTSTRAP_SERVICE`) into every child
+/// process. The raw secret never leaves Captain. The request carries the
+/// claim and the service header; acme recomputes from its own current
+/// record and compares in constant time.
 async fn issue_client_certificate(
     sentin8_auth_base_url: &str,
     service_name: &str,
@@ -381,10 +383,13 @@ async fn issue_client_certificate(
         .map_err(|e| format!("acme http client: {e}"))?;
 
     let mut request = client.post(&url).json(&body);
-    if let Ok(secret) = std::env::var(sentin8_config_bootstrap::ENV_ENROLLMENT) {
-        if !secret.is_empty() {
+    if let Ok(claim) = std::env::var(sentin8_config_bootstrap::ENV_ENROLLMENT) {
+        if !claim.is_empty() {
+            let service = std::env::var(sentin8_config_bootstrap::ENV_ENROLLMENT_SERVICE)
+                .unwrap_or_default();
             request = request
-                .header("x-sentin8-bootstrap-enrollment", &secret)
+                .header("x-sentin8-bootstrap-enrollment", &claim)
+                .header("x-sentin8-bootstrap-service", service)
                 .header(
                     "x-sentin8-bootstrap-enrollment-ts",
                     std::env::var(sentin8_config_bootstrap::ENV_ENROLLMENT_TS).unwrap_or_default(),

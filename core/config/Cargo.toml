@@ -21,3 +21,7 @@ dotenvy.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 sqlx.workspace = true
+# Enrollment claim HMAC + constant-time verify (design §3.2).
+hmac.workspace = true
+sha2.workspace = true
+hex.workspace = true

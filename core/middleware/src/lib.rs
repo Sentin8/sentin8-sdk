@@ -37,6 +37,8 @@ pub mod logging;
 pub mod metrics;
 pub mod mtls;
 pub mod otel_tracing;
+/// Egress guard for tenant-supplied URLs (design §3.14).
+pub mod outbound_fetch;
 pub mod rate_limit;
 pub mod recovery;
 pub mod shutdown;
