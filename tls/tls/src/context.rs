@@ -149,13 +149,17 @@ impl HostContextResolver {
     ///    platform plane is static by construction (the System org/env
     ///    are well-known constants; the subdomain label → service_type
     ///    mapping is carried in `SENTIN8_TLS_PLATFORM_LABELS`, propagated
-    ///    by captain from the runtime registry).
+    ///    by captain from the runtime registry). The static pattern only
+    ///    claims labels the map OR the closed core-platform table
+    ///    (`sentin8_config::core_platform_service_for_label`) answers -
+    ///    any other label falls to step 3 rather than being fabricated, so
+    ///    an enrolled vertical resolves live with no restart.
     /// 3. Miss → Sys `GET /v1/resolve/hostname` (owner API) for TENANT
-    ///    hostnames ({service}.{env}.{org}); a successful resolve
-    ///    populates the cache. Transient failures (Sys booting, DCR
-    ///    pending) are NOT negatively cached - the next request retries;
-    ///    a genuine 404 (unresolvable hostname) returns `None` without
-    ///    caching.
+    ///    hostnames ({service}.{env}.{org}) and for platform-plane labels
+    ///    the map did not carry; a successful resolve populates the cache.
+    ///    Transient failures (Sys booting, DCR pending) are NOT
+    ///    negatively cached - the next request retries; a genuine 404
+    ///    (unresolvable hostname) returns `None` without caching.
     pub async fn resolve(&self, hostname: &str) -> Option<Arc<Mapping>> {
         // 1. Exact match in the cache under the tenant-plane TTL:
         //    an aged-out entry is evicted here (lazy)
@@ -406,8 +410,16 @@ fn static_platform_mapping(hostname: &str) -> Option<Mapping> {
 /// Resolve a platform subdomain label to its full service identity.
 /// Order: `SENTIN8_TLS_PLATFORM_LABELS` (comma-separated `label:service`
 /// pairs, captain-propagated from the runtime registry - the authoritative
-/// source covering vertical subdomains too) → the built-in core-platform
-/// table (`label` == the platform leaf: `auth` → `sentin8:auth`).
+/// source covering vertical subdomains too) → the built-in CLOSED
+/// core-platform table (`label` == the platform leaf: `auth` →
+/// `sentin8:auth`).
+///
+/// `None` for any label outside that table: the caller then falls through
+/// to the Sys owner API, which is the live source of truth for every
+/// enrolled service. Fabricating an identity here would shadow that live
+/// path with the boot-time label map, so a vertical enrolled AFTER a
+/// service started could never resolve - the whole point of registration
+/// is that no running service is restarted for it.
 fn platform_service_for_label(label: &str) -> Option<String> {
     if label.is_empty() {
         return None;
@@ -423,13 +435,10 @@ fn platform_service_for_label(label: &str) -> Option<String> {
         }
     }
     // Core-platform default: the label is the leaf of a platform service
-    // (`auth` → `sentin8:auth`). Vertical subdomains MUST come via the
-    // env override - a bare vertical label here is a misconfiguration
-    // (missing propagation), and returning a fabricated platform identity
-    // would misroute; fail the resolve instead (421, loud).
-    Some(sentin8_config::canonical_service_type(&format!(
-        "sentin8-{label}"
-    )))
+    // (`auth` → `sentin8:auth`). Closed table - an unknown label is NOT a
+    // platform service, so return None and let `resolve` fall through to
+    // the Sys owner API (step 3) for the live answer.
+    sentin8_config::core_platform_service_for_label(label)
 }
 
 /// The state passed to `context_middleware`. Holds the `HostContextResolver`.
@@ -702,5 +711,78 @@ fn extract_cn(der: &[u8], subject: bool) -> Option<String> {
         (true, [cn]) => Some(cn.clone()),
         (false, [cn, ..]) => Some(cn.clone()),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Serialize the tests that mutate `SENTIN8_TLS_PLATFORM_LABELS` -
+    /// env vars are process-global and cargo runs tests on parallel
+    /// threads.
+    fn labels_lock() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        LOCK.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    #[test]
+    fn core_platform_leaf_resolves_statically() {
+        let _g = labels_lock();
+        std::env::remove_var("SENTIN8_TLS_PLATFORM_LABELS");
+        assert_eq!(
+            platform_service_for_label("auth").as_deref(),
+            Some("sentin8:auth")
+        );
+        assert_eq!(
+            platform_service_for_label("cron").as_deref(),
+            Some("sentin8:cron")
+        );
+    }
+
+    /// The regression: an unknown label MUST NOT fabricate a service
+    /// identity. `resolve` then falls through to the Sys owner API, so a
+    /// vertical enrolled after the process started resolves with no
+    /// restart. The old fallback returned `Some("sentin8:lend8:accounts")`
+    /// here and shadowed that live path forever.
+    #[test]
+    fn unknown_label_does_not_fabricate_a_service() {
+        let _g = labels_lock();
+        std::env::remove_var("SENTIN8_TLS_PLATFORM_LABELS");
+        assert_eq!(platform_service_for_label("lend8-accounts"), None);
+        assert_eq!(platform_service_for_label("example-ledger"), None);
+        assert_eq!(platform_service_for_label(""), None);
+    }
+
+    /// The env map still wins for a vertical subdomain captain propagated.
+    #[test]
+    fn env_map_wins_over_the_closed_table() {
+        let _g = labels_lock();
+        std::env::set_var(
+            "SENTIN8_TLS_PLATFORM_LABELS",
+            "lend8-accounts:lend8:accounts,sentin8-auth:sentin8:auth",
+        );
+        assert_eq!(
+            platform_service_for_label("lend8-accounts").as_deref(),
+            Some("lend8:accounts")
+        );
+        assert_eq!(
+            platform_service_for_label("sentin8-auth").as_deref(),
+            Some("sentin8:auth")
+        );
+        std::env::remove_var("SENTIN8_TLS_PLATFORM_LABELS");
+    }
+
+    /// A platform-plane hostname whose label is NOT a platform leaf is not
+    /// a static mapping - it goes through Sys.
+    #[test]
+    fn unknown_ops_label_is_not_a_static_mapping() {
+        let _g = labels_lock();
+        std::env::remove_var("SENTIN8_TLS_PLATFORM_LABELS");
+        let domain = sentin8_config::Sentin8Config::from_env().domain().to_string();
+        let known = format!("auth.ops.sys.{domain}");
+        let unknown = format!("lend8-accounts.ops.sys.{domain}");
+        assert!(static_platform_mapping(&known).is_some());
+        assert!(static_platform_mapping(&unknown).is_none());
     }
 }

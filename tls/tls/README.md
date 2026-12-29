@@ -277,6 +277,25 @@ flowchart TD
   network, and a tenant miss whose Sys call fails keeps returning `None`
   (never a placeholder env) - see the Sys-side fail-closed contract
   (`sentin8-sys/DESIGN.md` §8).
+- **The platform label map is a cache; an unknown label falls through.**
+  `platform_service_for_label` answers from
+  `SENTIN8_TLS_PLATFORM_LABELS` (captain-propagated per process) and then
+  from the CLOSED core-platform leaf table
+  (`sentin8_config::core_platform_service_for_label`), and `None`
+  otherwise. It never fabricates an identity for a label it does not know.
+  The map is boot-time state; a vertical enrolled after a service started
+  is in the map ONLY on that service's next start, so the miss path MUST
+  be the live owner API (step 3). Returning a synthesized
+  `sentin8-{label}` here shadowed that path: `lend8-accounts.ops.sys…`
+  resolved to the invented `sentin8:lend8:accounts`, acme's entitlement
+  check compared it against the caller's `lend8-accounts-tls` identity and
+  refused the order 403, and the only cure looked like restarting the
+  fleet - when the registration contract is precisely that nothing running
+  restarts. Closed table, miss to Sys, no restart ever. Invariant:
+  `sentin8-tls` `context.rs` tests
+  `unknown_label_does_not_fabricate_a_service` and
+  `unknown_ops_label_is_not_a_static_mapping`, and the config crate's
+  `core_platform_leaves_are_closed`.
 - **Transaction-local tenant context.** `sentin8_set_tenant_context()` uses
   `set_config(..., true)` - the context evaporates at statement commit. The
   resolver opens ONE transaction, sets the SYSTEM tenant context on it, runs

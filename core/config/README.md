@@ -82,6 +82,13 @@ Components:
 - **`canonical_service_type(token)`** - the identity normalizer:
   `sentin8-auth` → `sentin8:auth`, `example:payments:w` →
   `example:payments:worker`; colon identities pass through unchanged.
+- **`core_platform_service_for_label(label)` + `CORE_PLATFORM_LEAVES`** -
+  the closed platform-leaf table (`auth` → `sentin8:auth`) shared by the
+  TLS resolver and the proxy's domain resolver, so the two cannot drift.
+  Closed on purpose: a vertical subdomain label (`lend8-accounts`) is NOT
+  a platform leaf and answers `None`, which is what lets the resolver fall
+  through to Sys's live owner API - a fabricated identity would shadow it
+  and pin every service to its boot-time label map.
 
 ## 5. Rationale, Trade-offs, and Alternatives
 

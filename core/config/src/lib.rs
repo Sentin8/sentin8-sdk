@@ -705,6 +705,76 @@ pub fn is_fleet_hostname(hostname: &str, fleet_domain: &str) -> bool {
     host == domain || host.ends_with(&format!(".{domain}"))
 }
 
+/// The closed core-platform leaf table: the DNS subdomain label of every
+/// platform service is its own leaf name (`auth` → `sentin8:auth`,
+/// `cron` → `sentin8:cron`). One source of truth for the TLS resolver and
+/// the proxy's domain resolver, so the two can never drift.
+///
+/// Closed on purpose - see [`core_platform_service_for_label`].
+pub const CORE_PLATFORM_LEAVES: &[(&str, &str)] = &[
+    ("acme", "sentin8:acme"),
+    ("ai", "sentin8:ai"),
+    ("app", "sentin8:app"),
+    ("auth", "sentin8:auth"),
+    ("bff", "sentin8:bff"),
+    ("bus", "sentin8:bus"),
+    ("captain", "sentin8:captain"),
+    ("command", "sentin8:command"),
+    ("cron", "sentin8:cron"),
+    ("db", "sentin8:db"),
+    ("flow", "sentin8:flow"),
+    ("func", "sentin8:func"),
+    ("infer", "sentin8:infer"),
+    ("keys", "sentin8:keys"),
+    ("post", "sentin8:post"),
+    ("proxy", "sentin8:proxy"),
+    ("push", "sentin8:push"),
+    ("secrets", "sentin8:secrets"),
+    ("sign", "sentin8:sign"),
+    ("sms", "sentin8:sms"),
+    ("stat", "sentin8:stat"),
+    ("storage", "sentin8:storage"),
+    ("sys", "sentin8:sys"),
+    ("web", "sentin8:web"),
+];
+
+/// Map a core-platform subdomain label (`auth`, `sys`, `cron`, …) to its
+/// full service identity, or `None` when the label names no platform
+/// service.
+///
+/// The table is CLOSED: a label outside it is not a platform leaf, so the
+/// caller must NOT fabricate an identity for it. Every hostname whose
+/// label is not a core-platform leaf (a vertical's `{vertical}-{service}`
+/// subdomain, for instance) belongs to the registry, and the registry is
+/// the live owner of that answer (`GET /v1/resolve/hostname`). Returning
+/// `None` here is what lets the resolver fall through to that owner API,
+/// so a newly enrolled vertical resolves with no service restart - a
+/// fabricated fallback would shadow the live path forever and pin every
+/// service to whatever the boot-time label map happened to carry.
+///
+/// # Examples
+///
+/// ```
+/// assert_eq!(
+///     sentin8_config::core_platform_service_for_label("auth").as_deref(),
+///     Some("sentin8:auth")
+/// );
+/// assert_eq!(
+///     sentin8_config::core_platform_service_for_label("lend8-accounts"),
+///     None
+/// );
+/// ```
+pub fn core_platform_service_for_label(label: &str) -> Option<String> {
+    let l = label.trim();
+    if l.is_empty() {
+        return None;
+    }
+    CORE_PLATFORM_LEAVES
+        .iter()
+        .find(|(leaf, _)| leaf.eq_ignore_ascii_case(l))
+        .map(|(_, service)| (*service).to_string())
+}
+
 impl Sentin8Config {
     /// Root domain (e.g. `local.sentin8.dev`).
     pub fn domain(&self) -> &str {
@@ -2250,6 +2320,50 @@ mod tests {
         assert!(!is_builtin_local("172.15.0.1"));
         assert!(!is_builtin_local("172.32.0.1"));
         assert!(!is_builtin_local("ramamo.com"));
+    }
+
+    /// The core-platform leaf table is CLOSED: a platform leaf maps, and a
+    /// vertical subdomain label (`{vertical}-{service}`) is NOT a platform
+    /// leaf - returning `None` is what sends the resolver to the Sys owner
+    /// API so a newly enrolled vertical resolves without a restart.
+    #[test]
+    fn core_platform_leaves_are_closed() {
+        assert_eq!(
+            core_platform_service_for_label("auth").as_deref(),
+            Some("sentin8:auth")
+        );
+        assert_eq!(
+            core_platform_service_for_label("cron").as_deref(),
+            Some("sentin8:cron")
+        );
+        assert_eq!(
+            core_platform_service_for_label("sys").as_deref(),
+            Some("sentin8:sys")
+        );
+        // Case and whitespace tolerance.
+        assert_eq!(
+            core_platform_service_for_label(" AUTH ").as_deref(),
+            Some("sentin8:auth")
+        );
+        // Vertical subdomains are registry answers, never fabricated here.
+        assert_eq!(core_platform_service_for_label("lend8-accounts"), None);
+        assert_eq!(core_platform_service_for_label("example-ledger"), None);
+        assert_eq!(core_platform_service_for_label("bank8-ledger"), None);
+        assert_eq!(core_platform_service_for_label(""), None);
+        // Every leaf's value is the platform identity of THAT leaf - the
+        // table must stay in lockstep with `platform_domain`.
+        for (leaf, service) in CORE_PLATFORM_LEAVES {
+            assert_eq!(core_platform_service_for_label(leaf).as_deref(), Some(*service));
+            assert!(
+                service.strip_prefix("sentin8:").is_some(),
+                "{service} is not a platform identity"
+            );
+            assert_eq!(
+                cfg().platform_domain(service),
+                format!("{leaf}.ops.sys.local.sentin8.dev"),
+                "{service} platform_domain disagrees with its leaf"
+            );
+        }
     }
 }
 
