@@ -1467,6 +1467,46 @@ impl AuthContext {
         }
     }
 
+    /// Authorize a caller-supplied target environment (hardening §3.23.4).
+    ///
+    /// Scopes are global strings, not env-bound: `sentin8:sys:env:admin` on a
+    /// token says nothing about which env the caller may reach. The only
+    /// valid cross-env authority is one of:
+    ///
+    /// - the target IS the token's own env (`env_id` claim);
+    /// - the caller is a platform admin (`sentin8:sys:admin`);
+    /// - the caller is an enrolled certificate workload (a platform
+    ///   machine identity acting on a tenant's behalf);
+    /// - the token is a **delegated** token (minted by the Delegation
+    ///   Gateway for the target env after the `may_act` env-access check).
+    ///
+    /// A user token from env A may never reach env B. To act in another env
+    /// the caller presents a delegated token whose `env_id` IS that env.
+    ///
+    /// # Errors
+    /// `403` when the target env is outside the caller's authority.
+    ///
+    /// # Examples
+    /// ```ignore
+    /// // Own env: allowed.
+    /// assert!(ctx.authorize_target_env(ctx.env_id()).is_ok());
+    /// // Another env from a plain user token: refused.
+    /// assert!(ctx.authorize_target_env(other_env).is_err());
+    /// ```
+    pub fn authorize_target_env(
+        &self,
+        target_env: uuid::Uuid,
+    ) -> Result<(), (http::StatusCode, String)> {
+        if target_env == self.env_id() || self.is_platform_admin() || self.workload.is_some() {
+            return Ok(());
+        }
+        Err((
+            http::StatusCode::FORBIDDEN,
+            "cross-environment access requires a delegated token for the target environment"
+                .to_string(),
+        ))
+    }
+
     /// Get the subject (user ID or client ID) from the token.
     pub fn sub(&self) -> &str {
         &self.claims.sub
@@ -2047,5 +2087,69 @@ mod tests {
         assert!(resp.active);
         assert_eq!(resp.sub.as_deref(), Some("user-123"));
         assert_eq!(resp.env_id.as_deref(), Some("env-1"));
+    }
+
+    fn ctx_for(scope: &str, env: uuid::Uuid, workload: Option<&str>) -> AuthContext {
+        let identity = workload.map(|w| WorkloadIdentity {
+            workload: w.to_string(),
+            scopes: scope.split_whitespace().map(str::to_string).collect(),
+            vertical: None,
+            service_type: None,
+            thumbprint: "thumb".to_string(),
+        });
+        AuthContext {
+            claims: VerifiedClaims {
+                sub: "user".to_string(),
+                iss: PLATFORM.to_string(),
+                aud: String::new(),
+                jti: "j".to_string(),
+                iat: 0,
+                exp: i64::MAX,
+                token_tp: "access".to_string(),
+                scope: scope.to_string(),
+                env_id: Some(env.to_string()),
+                email: None,
+                act: None,
+                vertical: None,
+                service_type: None,
+            },
+            workload: identity,
+        }
+    }
+
+    #[test]
+    fn cross_env_requires_authority_not_scope_presence() {
+        let env_a = uuid::Uuid::from_u128(0xaaaa);
+        let env_b = uuid::Uuid::from_u128(0xbbbb);
+
+        // Own env always allowed.
+        let user_a = ctx_for("sentin8:sys:env:admin sentin8:sys:org:admin", env_a, None);
+        assert!(user_a.authorize_target_env(env_a).is_ok());
+
+        // A tenant env admin scope is a global string, not an env grant: a
+        // plain user token from env A cannot reach env B.
+        assert!(
+            user_a.authorize_target_env(env_b).is_err(),
+            "scope presence alone must not cross an env boundary"
+        );
+
+        // Platform admin may cross.
+        let platform_admin = ctx_for("sentin8:sys:admin", env_a, None);
+        assert!(platform_admin.authorize_target_env(env_b).is_ok());
+
+        // An enrolled certificate workload is a machine identity acting for
+        // a tenant and may cross.
+        let workload = ctx_for("sentin8:func:execute", env_a, Some("some-workload"));
+        assert!(workload.authorize_target_env(env_b).is_ok());
+
+        // A DELEGATED token minted for env B carries env_id = B: the target
+        // equals its own env, so it is allowed without a platform marker.
+        let mut delegated = ctx_for("sentin8:stat:admin", env_b, None);
+        delegated.claims.token_tp = "delegated".to_string();
+        assert!(delegated.authorize_target_env(env_b).is_ok());
+        assert!(
+            delegated.authorize_target_env(env_a).is_err(),
+            "a delegated token is bound to the env it was minted for"
+        );
     }
 }
