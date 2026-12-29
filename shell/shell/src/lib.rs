@@ -506,6 +506,13 @@ pub struct Sentin8Shell<S = Arc<ServiceCore>> {
     /// (the shell skips its standard layers then).
     own_layers: bool,
     metrics: bool,
+    /// Cross-origin browser callers allowed for this service (hardening
+    /// §3.22.1). Empty (the default) denies every cross-origin request: the
+    /// platform's browser surfaces reach services same-origin or through
+    /// the BFF, never cross-origin. A service that genuinely serves a
+    /// browser from another origin opts in with
+    /// [`with_cors_origins`](Sentin8Shell::with_cors_origins).
+    cors_origins: Vec<String>,
 }
 
 impl Sentin8Shell<Arc<ServiceCore>> {
@@ -526,6 +533,7 @@ impl Sentin8Shell<Arc<ServiceCore>> {
             mount_health: true,
             own_layers: false,
             metrics: true,
+            cors_origins: Vec::new(),
         }
     }
 }
@@ -560,6 +568,17 @@ impl<S> Sentin8Shell<S> {
     /// `build_router`). The service keeps full control of layering then.
     pub fn with_own_layers(mut self) -> Self {
         self.own_layers = true;
+        self
+    }
+
+    /// Allow cross-origin browser requests from the given origins
+    /// (fully-qualified, e.g. `https://app.example`). The default is an
+    /// empty list - no cross-origin caller is admitted. The platform's
+    /// browser surfaces reach services same-origin or through the BFF, so
+    /// this exists only for a service with a real cross-origin browser
+    /// client; the list is explicit, never a wildcard (hardening §3.22.1).
+    pub fn with_cors_origins(mut self, origins: Vec<String>) -> Self {
+        self.cors_origins = origins;
         self
     }
 
@@ -606,6 +625,7 @@ impl<S> Sentin8Shell<S> {
             mount_health: self.mount_health,
             own_layers: self.own_layers,
             metrics: self.metrics,
+            cors_origins: self.cors_origins,
         }
     }
 
@@ -1007,7 +1027,7 @@ where
                 .layer(axum::middleware::from_fn(
                     sentin8_middleware::correlation_id,
                 ))
-                .layer(tower_http::cors::CorsLayer::very_permissive())
+                .layer(sentin8_middleware::cors::cors_config(&shell.cors_origins))
         }
     } else {
         let base: axum::Router<S> = if shell.mount_health {
@@ -1056,7 +1076,7 @@ where
                 .layer(axum::middleware::from_fn(
                     sentin8_middleware::correlation_id,
                 ))
-                .layer(tower_http::cors::CorsLayer::very_permissive())
+                .layer(sentin8_middleware::cors::cors_config(&shell.cors_origins))
         }
     };
 

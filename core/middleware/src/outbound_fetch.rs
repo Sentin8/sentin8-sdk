@@ -225,6 +225,16 @@ pub fn admit_resolved(host: &str, fleet_domain: &str, ip: IpAddr, allow: &AllowL
     !is_forbidden_address(ip) || allow.admits(ip)
 }
 
+/// Whether the egress guard admits a resolved address: a non-interior
+/// address, or one the operator's allow list (`SENTIN8_EGRESS_ALLOW_CIDRS`)
+/// names.
+///
+/// The same policy the HTTP egress guard applies, exposed for non-HTTP
+/// transports a tenant configures (the SMS TCP AT bridge).
+pub fn address_allowed(ip: IpAddr) -> bool {
+    !is_forbidden_address(ip) || AllowList::from_env().admits(ip)
+}
+
 /// The egress-guarded DNS resolver: every resolved address is checked
 /// against the allow list before the connection attempt.
 #[derive(Debug, Clone)]
@@ -237,13 +247,13 @@ impl Resolve for GuardedResolver {
         let host = name.as_str().to_string();
         let allow = self.allow.clone();
         Box::pin(async move {
-            let addrs = tokio::net::lookup_host((host.as_str(), 0))
-                .await
-                .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> {
+            let addrs = tokio::net::lookup_host((host.as_str(), 0)).await.map_err(
+                |e| -> Box<dyn std::error::Error + Send + Sync> {
                     Box::new(std::io::Error::other(format!(
                         "egress guard: cannot resolve {host}: {e}"
                     )))
-                })?;
+                },
+            )?;
             let fleet_domain = std::env::var("SENTIN8_DOMAIN").unwrap_or_default();
             let mut kept = Vec::new();
             for addr in addrs {
@@ -263,7 +273,8 @@ impl Resolve for GuardedResolver {
             if kept.is_empty() {
                 return Err(Box::new(std::io::Error::other(format!(
                     "egress guard: {host} resolved to no addresses"
-                ))) as Box<dyn std::error::Error + Send + Sync>);
+                )))
+                    as Box<dyn std::error::Error + Send + Sync>);
             }
             let iter: Addrs = Box::new(kept.into_iter());
             Ok(iter)
@@ -299,7 +310,8 @@ pub fn apply_egress_guard(
 /// Validate that `url` is an `https` URL with a host - the pre-flight
 /// every tenant-supplied fetch target passes before a client is built.
 pub fn validate_target(url: &str) -> Result<reqwest::Url, EgressError> {
-    let parsed = reqwest::Url::parse(url).map_err(|e| EgressError::Scheme(format!("invalid URL: {e}")))?;
+    let parsed =
+        reqwest::Url::parse(url).map_err(|e| EgressError::Scheme(format!("invalid URL: {e}")))?;
     if parsed.scheme() != "https" {
         return Err(EgressError::Scheme(format!(
             "only https targets are fetched (got scheme '{}')",
@@ -327,7 +339,10 @@ pub fn guarded_client() -> Result<Client, EgressError> {
 
 /// [`guarded_client`] over an explicit allow list and timeout - the shape
 /// tests exercise.
-fn guarded_client_with(allow: &AllowList, timeout: std::time::Duration) -> Result<Client, EgressError> {
+fn guarded_client_with(
+    allow: &AllowList,
+    timeout: std::time::Duration,
+) -> Result<Client, EgressError> {
     Client::builder()
         .use_rustls_tls()
         .https_only(true)
@@ -411,7 +426,12 @@ mod tests {
 
     #[test]
     fn public_addresses_are_admitted() {
-        for a in ["8.8.8.8", "1.1.1.1", "93.184.216.34", "2606:4700:4700::1111"] {
+        for a in [
+            "8.8.8.8",
+            "1.1.1.1",
+            "93.184.216.34",
+            "2606:4700:4700::1111",
+        ] {
             assert!(!is_forbidden_address(addr(a)), "{a} must be admitted");
         }
     }
