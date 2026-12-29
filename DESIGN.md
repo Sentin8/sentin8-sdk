@@ -373,6 +373,18 @@ flowchart TD
   vertical gate; revocation = `enabled=false`, observed within the
   cache TTL. JWTs remain for user/delegated flows; DCR remains for
   interactive + out-of-band tenant clients.
+- **(tls → platform-plane resolver)**: the `{label}.ops.sys.{domain}`
+  hostname pattern resolves statically from the platform's well-known
+  constants plus a `label` → `service_type` map. The map is a CACHE, not a
+  gate: `SENTIN8_TLS_PLATFORM_LABELS` is captain-propagated boot state, so
+  any label it does not carry falls through to the Sys owner API
+  (`GET /v1/resolve/hostname`) - never to a fabricated identity. The
+  built-in fallback is the CLOSED core-platform leaf table
+  (`core_platform_service_for_label`), shared with `sentin8-proxy` so the
+  two resolvers cannot drift; a vertical subdomain label is a registry
+  answer and returns `None` (a fabricated `sentin8-{label}` shadowed the
+  owner API and made a vertical enrolled after a service started
+  unresolvable until the fleet restarted - sentin8 backlog TLSLABEL-1).
 - **(tls → cert cache)**: minted server leaves are caller-custodied
   artifacts exactly like the workload client pairs - persisted under
   `{SENTIN8_SECRETS_DIR}/tls-certs/` (0700/0600) and pre-warmed at boot with
