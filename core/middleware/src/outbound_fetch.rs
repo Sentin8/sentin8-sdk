@@ -21,13 +21,20 @@
 //! - Every address is checked after DNS resolution: loopback, private,
 //!   link-local, unique-local and unspecified ranges are refused, so a
 //!   hostname that resolves to an interior address cannot be reached.
+//! - A target whose host is a LITERAL interior address is refused before
+//!   the client is used ([`validate_target`]): the resolver is never
+//!   consulted for a numeric host (the connector short-circuits it), so a
+//!   resolution-time check alone would not stop `https://127.0.0.1/...`.
 //! - [`EGRESS_ALLOW_CIDRS_ENV`] (`SENTIN8_EGRESS_ALLOW_CIDRS`, empty by
 //!   default) admits operator-chosen ranges - the conformance rig, whose
 //!   test clients live on local addresses, sets it.
 //!
 //! The address check rides a custom [`reqwest::dns::Resolve`] so the
 //! decision is made on the ADDRESS the connection will actually use, not
-//! on a pre-flight lookup a rebinding answer could later contradict.
+//! on a pre-flight lookup a rebinding answer could later contradict. A
+//! caller that builds a guarded client directly (`guarded_client` /
+//! `apply_egress_guard`) must pass every target through [`validate_target`]
+//! first - [`fetch_tenant_url`] and [`fetch_with`] do so themselves.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
@@ -309,7 +316,20 @@ pub fn apply_egress_guard(
 
 /// Validate that `url` is an `https` URL with a host - the pre-flight
 /// every tenant-supplied fetch target passes before a client is built.
+///
+/// A host that is already a literal IP address is judged here, eagerly
+/// (hardening §3.22.7): the guarded DNS resolver is never consulted for a
+/// numeric host - the connector short-circuits a literal address - so a
+/// check that ran only on resolution would let `https://127.0.0.1/...`
+/// through. Callers must validate the target before sending; the
+/// [`guarded_client`] doc carries the same requirement.
 pub fn validate_target(url: &str) -> Result<reqwest::Url, EgressError> {
+    validate_target_with(url, &AllowList::from_env())
+}
+
+/// [`validate_target`] over an explicit allow list - the shape tests
+/// exercise without touching the process environment.
+fn validate_target_with(url: &str, allow: &AllowList) -> Result<reqwest::Url, EgressError> {
     let parsed =
         reqwest::Url::parse(url).map_err(|e| EgressError::Scheme(format!("invalid URL: {e}")))?;
     if parsed.scheme() != "https" {
@@ -318,10 +338,33 @@ pub fn validate_target(url: &str) -> Result<reqwest::Url, EgressError> {
             parsed.scheme()
         )));
     }
-    if parsed.host_str().filter(|h| !h.is_empty()).is_none() {
+    let Some(host) = parsed.host_str().filter(|h| !h.is_empty()) else {
         return Err(EgressError::Scheme("URL has no host".into()));
-    }
+    };
+    admit_literal_host(host, allow)?;
     Ok(parsed)
+}
+
+/// Refuse a target whose host is a literal IP address the guard does not
+/// admit, unless the allow list names it (hardening §3.22.7).
+///
+/// The URL parser normalizes every IPv4 notation (dotted quad, decimal,
+/// octal, hex) and brackets IPv6, so a literal host is recognised in any
+/// spelling. A domain name is not judged here - its addresses are checked
+/// after resolution by [`GuardedResolver`]. A literal address is never a
+/// fleet hostname, so the fleet exemption does not apply.
+fn admit_literal_host(host: &str, allow: &AllowList) -> Result<(), EgressError> {
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    let Ok(ip) = bare.parse::<IpAddr>() else {
+        return Ok(());
+    };
+    if !is_forbidden_address(ip) || allow.admits(ip) {
+        return Ok(());
+    }
+    Err(EgressError::Address(format!(
+        "literal-address target {ip} is a refused (interior) address; \
+         set {EGRESS_ALLOW_CIDRS_ENV} to admit it"
+    )))
 }
 
 /// Build the egress-guarded HTTP client (design §3.14): `https` only, no
@@ -368,11 +411,15 @@ pub async fn fetch_tenant_url(url: &str, max_bytes: usize) -> Result<Vec<u8>, Eg
 
 /// Fetch through an already-built guarded client (the caller reuses one
 /// client across calls).
+///
+/// The target is validated first so a literal-IP host is refused eagerly
+/// (hardening §3.22.7).
 pub async fn fetch_with(
     client: &Client,
     url: &str,
     max_bytes: usize,
 ) -> Result<Vec<u8>, EgressError> {
+    validate_target(url)?;
     let resp = client
         .get(url)
         .send()
@@ -470,6 +517,38 @@ mod tests {
         assert!(validate_target("not a url").is_err());
         // A scheme with no authority is refused.
         assert!(validate_target("https://").is_err());
+    }
+
+    #[test]
+    fn a_literal_interior_address_is_refused_before_connect() {
+        // A numeric host never reaches the guarded resolver - the connector
+        // short-circuits it - so the target validation itself must refuse it
+        // (hardening 3.22.7).
+        for url in [
+            "https://127.0.0.1/send",
+            "https://10.0.0.1/send",
+            "https://192.168.1.10/send",
+            "https://169.254.169.254/latest/meta-data/",
+            "https://[::1]/send",
+            "https://0x7f.0.0.1/send",
+            "https://2130706433/send",
+        ] {
+            assert!(
+                matches!(validate_target(url), Err(EgressError::Address(_))),
+                "{url} must be refused as a literal interior address"
+            );
+        }
+        // A public literal address is admitted - it is not interior.
+        assert!(validate_target("https://93.184.216.34/send").is_ok());
+    }
+
+    #[test]
+    fn an_allow_entry_admits_a_literal_interior_address() {
+        let allow = AllowList::parse("127.0.0.0/8");
+        assert!(allow.admits(addr("127.0.0.1")));
+        assert!(validate_target_with("https://127.0.0.1:9999/send", &allow).is_ok());
+        // Without the entry the same literal target is refused.
+        assert!(validate_target_with("https://127.0.0.1:9999/send", &AllowList::default()).is_err());
     }
 
     #[test]
