@@ -268,20 +268,28 @@ impl WildcardCertResolver {
     /// the resolver's own memo first (never dropped, stale-while-revalidate),
     /// then the host-context cache (a request to the hostname may already
     /// have resolved it). `None` only when nothing is known yet.
+    ///
+    /// The answer is the exposure the fleet OPERATES under: the declared
+    /// value collapsed through the force-internal override
+    /// (`sentin8_config::acme_force_internal`). ACME signs an order with
+    /// the same collapse, so on a box with no outbound ACME path the
+    /// platform-CA leaf the issuer just minted stays eligible instead of
+    /// being refused by a declaration that can no longer be satisfied.
     fn known_exposure(&self, hostname: &str) -> Option<Exposure> {
         self.hosts.as_ref()?;
+        let force_internal = sentin8_config::acme_force_internal();
         let memo = self.exposure.read().get(hostname).copied();
         if let Some((exposure, at)) = memo {
             if at.elapsed().as_secs() >= EXPOSURE_MEMO_TTL_S {
                 self.warm_exposure(hostname);
             }
-            return Some(exposure);
+            return Some(exposure.effective(force_internal));
         }
         let cached = self.hosts.as_ref()?.cached_exposure(hostname)?;
         self.exposure
             .write()
             .insert(hostname.to_string(), (cached, std::time::Instant::now()));
-        Some(cached)
+        Some(cached.effective(force_internal))
     }
 
     /// Kick a DETACHED exposure lookup for `hostname` (README §6.5). Runs on
@@ -317,11 +325,26 @@ impl WildcardCertResolver {
     }
 
     /// The exact-match cert to serve, honouring the exposure gate.
+    ///
+    /// A leaf that is present but ineligible for the declared exposure is
+    /// logged once per handshake: an `access_denied` with no diagnostic
+    /// hides a signer/server disagreement behind a silent TLS failure.
     fn exact_for(&self, hostname: &str, exposure: Option<Exposure>) -> Option<Arc<CertifiedKey>> {
         let guard = self.exact.read();
         let leaf = guard.get(hostname)?;
         match exposure {
-            Some(e) => leaf.eligible_for(e),
+            Some(e) => {
+                let key = leaf.eligible_for(e);
+                if key.is_none() {
+                    tracing::warn!(
+                        hostname,
+                        declared_exposure = e.as_str(),
+                        leaf_class = ?leaf.class,
+                        "sentin8-tls: cached leaf ineligible for the declared exposure - refusing the handshake"
+                    );
+                }
+                key
+            }
             None => Some(Arc::clone(&leaf.key)),
         }
     }
@@ -340,7 +363,18 @@ impl WildcardCertResolver {
         let guard = self.wildcard.read();
         let leaf = guard.get(&parent)?;
         match exposure {
-            Some(e) => leaf.eligible_for(e),
+            Some(e) => {
+                let key = leaf.eligible_for(e);
+                if key.is_none() {
+                    tracing::warn!(
+                        hostname,
+                        declared_exposure = e.as_str(),
+                        leaf_class = ?leaf.class,
+                        "sentin8-tls: cached wildcard leaf ineligible for the declared exposure - refusing the handshake"
+                    );
+                }
+                key
+            }
             None => Some(Arc::clone(&leaf.key)),
         }
     }
@@ -1449,6 +1483,8 @@ mod exposure_gate_tests {
     /// `None` on every handshake > 30 s apart and the platform leaf won.
     #[test]
     fn exposure_memo_serves_its_answer_past_the_ttl() {
+        let _g = crate::TEST_ENV_LOCK.lock().unwrap();
+        std::env::remove_var("SENTIN8_ACME_FORCE_INTERNAL");
         let r = WildcardCertResolver::empty(String::new(), None).with_hosts(
             crate::context::HostContextResolver::new(
                 crate::cache::MappingCache::new(),
@@ -1482,5 +1518,44 @@ mod exposure_gate_tests {
             )
             .is_none());
         assert!(r.exact_for("auth.demo.example", known).is_none());
+    }
+
+    /// Force-internal pins every name to the platform CA, and the resolver
+    /// serves under that same effective exposure: the platform leaf ACME
+    /// just minted stays eligible instead of being refused by a declared
+    /// `external` that can no longer be satisfied (the signer and the
+    /// server would otherwise disagree and every handshake would fail).
+    #[test]
+    fn force_internal_keeps_the_platform_leaf_eligible() {
+        let _g = crate::TEST_ENV_LOCK.lock().unwrap();
+        std::env::set_var("SENTIN8_ACME_FORCE_INTERNAL", "true");
+        let r = WildcardCertResolver::empty(String::new(), None).with_hosts(
+            crate::context::HostContextResolver::new(
+                crate::cache::MappingCache::new(),
+                "sentin8:test",
+            ),
+        );
+        r.exposure.write().insert(
+            "app.demo.example".to_string(),
+            (Exposure::External, std::time::Instant::now()),
+        );
+        r.exact.write().insert(
+            "app.demo.example".to_string(),
+            ServedLeaf {
+                key: dummy_key(),
+                class: LeafClass::Platform,
+            },
+        );
+        let known = r.known_exposure("app.demo.example");
+        assert_eq!(
+            known,
+            Some(Exposure::Internal),
+            "force-internal collapses the declared external"
+        );
+        assert!(
+            r.exact_for("app.demo.example", known).is_some(),
+            "the platform leaf ACME minted must serve the host it was minted for"
+        );
+        std::env::remove_var("SENTIN8_ACME_FORCE_INTERNAL");
     }
 }

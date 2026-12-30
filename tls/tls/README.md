@@ -244,20 +244,29 @@ flowchart TD
 - **A leaf serves only the exposure class it was minted for.**
   Each cached leaf carries its class - `platform` (platform-CA signed) or
   `upstream` (public CA signed) - and the serve path compares it with the
-  hostname's declared exposure, carried on the `Mapping` the host-context
+  hostname's effective exposure, carried on the `Mapping` the host-context
   resolver already fetches from Sys (`GET /v1/resolve/hostname`). A
-  platform-CA leaf is never served for a hostname declared `external` (an
-  unmanaged browser does not trust the platform root); an upstream leaf is
-  publicly trusted and serves either declaration. **Nothing is deleted on
-  an exposure flip:** the ineligible leaf stays on disk, so flipping back
-  finds it immediately, and the on-demand path mints the other class into
-  its own directory (`platform/` vs `{env}/`). An unknown exposure serves
-  what is cached and starts a detached lookup; the next handshake enforces.
-  The answer is memoized in the resolver with a 30 s stale-while-revalidate
-  TTL: a stale entry keeps the gate enforced (it is never dropped) while one
-  detached lookup re-resolves the declaration. The host-context cache TTL
-  alone is not enough - it evicted the answer between handshakes, which left
-  a low-traffic hostname on the platform leaf after its declaration flipped.
+  platform-CA leaf is never served for a hostname whose effective exposure
+  is `external` (an unmanaged browser does not trust the platform root); an
+  upstream leaf is publicly trusted and serves either declaration. The
+  effective exposure is the declared value collapsed through the
+  force-internal override (`Exposure::effective`,
+  `SENTIN8_ACME_FORCE_INTERNAL`): on a box with no outbound ACME path every
+  name is signed by the platform CA, so the platform leaf ACME just minted
+  stays eligible. The collapse is shared with ACME's order classification
+  and the Sys owner answer, so the signer and the server cannot disagree.
+  **Nothing is deleted on an exposure flip:** the ineligible leaf stays on
+  disk, so flipping back finds it immediately, and the on-demand path mints
+  the other class into its own directory (`platform/` vs `{env}/`). An
+  unknown exposure serves what is cached and starts a detached lookup; the
+  next handshake enforces. An ineligible leaf is logged at warn with its
+  class and the exposure it was compared against - an `access_denied` with
+  no diagnostic would hide a signer/server disagreement. The answer is
+  memoized in the resolver with a 30 s stale-while-revalidate TTL: a stale
+  entry keeps the gate enforced (it is never dropped) while one detached
+  lookup re-resolves the declaration. The host-context cache TTL alone is
+  not enough - it evicted the answer between handshakes, which left a
+  low-traffic hostname on the platform leaf after its declaration flipped.
 
 ## 6. Internal Implementation & Invariants (Private Design)
 

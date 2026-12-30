@@ -49,6 +49,22 @@ impl Exposure {
             _ => Self::Internal,
         }
     }
+
+    /// The exposure the fleet OPERATES under, given the force-internal
+    /// override (`SENTIN8_ACME_FORCE_INTERNAL`).
+    ///
+    /// The override pins every name to the platform CA: the box has no
+    /// outbound ACME path, so a declared `external` leaf is unsatisfiable.
+    /// ACME signs with the same collapse (its order path records the
+    /// effective value), so the leaf the issuer mints stays eligible for
+    /// the hostname it was minted for.
+    pub fn effective(self, force_internal: bool) -> Self {
+        if force_internal {
+            Self::Internal
+        } else {
+            self
+        }
+    }
 }
 
 /// A hostname → service + tenant mapping. Deduced at runtime by the
@@ -191,5 +207,21 @@ mod tests {
         assert_eq!(Exposure::default(), Exposure::Internal);
         assert_eq!(Exposure::External.as_str(), "external");
         assert_eq!(Exposure::Internal.as_str(), "internal");
+    }
+
+    /// The force-internal override pins every name to the platform CA: a
+    /// declared `external` is unsatisfiable on a box with no outbound ACME
+    /// path, so the effective exposure the resolver serves under is
+    /// `Internal`. Off the override the declaration stands.
+    #[test]
+    fn exposure_effective_honours_force_internal() {
+        assert_eq!(
+            Exposure::External.effective(true),
+            Exposure::Internal,
+            "force-internal collapses a declared external onto the platform CA"
+        );
+        assert_eq!(Exposure::External.effective(false), Exposure::External);
+        assert_eq!(Exposure::Internal.effective(true), Exposure::Internal);
+        assert_eq!(Exposure::Internal.effective(false), Exposure::Internal);
     }
 }

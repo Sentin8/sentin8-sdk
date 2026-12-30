@@ -629,6 +629,17 @@ mod tests {
             Exposure::External
         );
     }
+
+    /// The force-internal override collapses a declared external onto the
+    /// platform CA, so the signer and the server cannot disagree about
+    /// which CA signs the name.
+    #[test]
+    fn exposure_effective_collapses_under_force_internal() {
+        assert_eq!(Exposure::External.effective(true), Exposure::Internal);
+        assert_eq!(Exposure::External.effective(false), Exposure::External);
+        assert_eq!(Exposure::Internal.effective(true), Exposure::Internal);
+        assert_eq!(Exposure::Internal.effective(false), Exposure::Internal);
+    }
 }
 
 // ── Certificate exposure map ─────────────────────────
@@ -675,6 +686,23 @@ impl Exposure {
         match raw.trim().to_ascii_lowercase().as_str() {
             EXPOSURE_EXTERNAL => Self::External,
             _ => Self::Internal,
+        }
+    }
+
+    /// The exposure the fleet OPERATES under, given the force-internal
+    /// override (`sentin8_config::acme_force_internal`).
+    ///
+    /// `SENTIN8_ACME_FORCE_INTERNAL=true` pins every name to the platform
+    /// CA: the box has no outbound ACME path, so a declared `external`
+    /// leaf is unsatisfiable. Every component that answers "which CA signs
+    /// this name" - the acme order path, the Sys owner answer, the TLS
+    /// leaf gate - derives its answer through this function, so the signer
+    /// and the server can never disagree about what will be served.
+    pub fn effective(self, force_internal: bool) -> Self {
+        if force_internal {
+            Self::Internal
+        } else {
+            self
         }
     }
 }

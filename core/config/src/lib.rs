@@ -390,16 +390,27 @@ pub fn upstream_env_for(directory_url: &str, force_internal: bool) -> String {
     }
 }
 
-/// The ACTIVE upstream issuer environment, read from the process env
-/// (`SENTIN8_ACME_UPSTREAM_DIRECTORY_URL` + `SENTIN8_ACME_FORCE_INTERNAL`).
-/// See [`upstream_env_for`] for the derivation.
-pub fn upstream_env() -> String {
-    let force_internal = std::env::var("SENTIN8_ACME_FORCE_INTERNAL")
+/// Whether the fleet is pinned to the platform CA
+/// (`SENTIN8_ACME_FORCE_INTERNAL`).
+///
+/// The single parse of the override: every consumer that answers "which CA
+/// signs this name" - the acme order path, the Sys owner answer, and the
+/// TLS resolver's leaf gate - reads the override through this function so
+/// the answer cannot differ between the signer and the server.
+pub fn acme_force_internal() -> bool {
+    std::env::var("SENTIN8_ACME_FORCE_INTERNAL")
         .map(|v| {
             let t = v.trim();
             t.eq_ignore_ascii_case("true") || t == "1"
         })
-        .unwrap_or(false);
+        .unwrap_or(false)
+}
+
+/// The ACTIVE upstream issuer environment, read from the process env
+/// (`SENTIN8_ACME_UPSTREAM_DIRECTORY_URL` + `SENTIN8_ACME_FORCE_INTERNAL`).
+/// See [`upstream_env_for`] for the derivation.
+pub fn upstream_env() -> String {
+    let force_internal = acme_force_internal();
     let directory = std::env::var("SENTIN8_ACME_UPSTREAM_DIRECTORY_URL").unwrap_or_default();
     upstream_env_for(&directory, force_internal)
 }
