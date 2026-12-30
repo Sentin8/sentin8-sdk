@@ -16,7 +16,7 @@ use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
 
 use crate::certs::WildcardCertResolver;
-use crate::crypto::{sentin8_pq_provider, sentin8_tls_versions};
+use crate::crypto::{sentin8_pq_provider_for, sentin8_tls_versions_for, TlsPlane};
 
 /// A TLS listener bound to a socket address.
 ///
@@ -35,15 +35,27 @@ impl TlsListener {
         addr: &str,
         cert_resolver: Arc<WildcardCertResolver>,
     ) -> Result<Self, String> {
+        Self::bind_for_plane(addr, cert_resolver, TlsPlane::Internal).await
+    }
+
+    /// Bind a TLS listener on `addr` for a named transport PLANE (acme
+    /// DESIGN §4.1d): `Internal` defaults `exclusive`, `Edge` defaults
+    /// `hybrid` (a browser-reached service).
+    pub async fn bind_for_plane(
+        addr: &str,
+        cert_resolver: Arc<WildcardCertResolver>,
+        plane: TlsPlane,
+    ) -> Result<Self, String> {
         let tcp_listener = TcpListener::bind(addr)
             .await
             .map_err(|e| format!("failed to bind {addr}: {e}"))?;
 
-        let server_config = ServerConfig::builder_with_provider(Arc::new(sentin8_pq_provider()))
-            .with_protocol_versions(&sentin8_tls_versions())
-            .map_err(|e| format!("invalid protocol versions: {e}"))?
-            .with_no_client_auth()
-            .with_cert_resolver(cert_resolver);
+        let server_config =
+            ServerConfig::builder_with_provider(Arc::new(sentin8_pq_provider_for(plane)))
+                .with_protocol_versions(&sentin8_tls_versions_for(plane))
+                .map_err(|e| format!("invalid protocol versions: {e}"))?
+                .with_no_client_auth()
+                .with_cert_resolver(cert_resolver);
 
         let tls_acceptor = TlsAcceptor::from(Arc::new(server_config));
 
@@ -66,6 +78,17 @@ impl TlsListener {
         addr: &str,
         cert_resolver: Arc<WildcardCertResolver>,
         client_ca_pem: &[u8],
+    ) -> Result<Self, String> {
+        Self::bind_with_client_auth_for_plane(addr, cert_resolver, client_ca_pem, TlsPlane::Internal)
+            .await
+    }
+
+    /// [`Self::bind_with_client_auth`] for a named transport PLANE.
+    pub async fn bind_with_client_auth_for_plane(
+        addr: &str,
+        cert_resolver: Arc<WildcardCertResolver>,
+        client_ca_pem: &[u8],
+        plane: TlsPlane,
     ) -> Result<Self, String> {
         use rustls::server::WebPkiClientVerifier;
 
@@ -90,11 +113,12 @@ impl TlsListener {
             .build()
             .map_err(|e| format!("build client cert verifier: {e}"))?;
 
-        let server_config = ServerConfig::builder_with_provider(Arc::new(sentin8_pq_provider()))
-            .with_protocol_versions(&sentin8_tls_versions())
-            .map_err(|e| format!("invalid protocol versions: {e}"))?
-            .with_client_cert_verifier(verifier)
-            .with_cert_resolver(cert_resolver);
+        let server_config =
+            ServerConfig::builder_with_provider(Arc::new(sentin8_pq_provider_for(plane)))
+                .with_protocol_versions(&sentin8_tls_versions_for(plane))
+                .map_err(|e| format!("invalid protocol versions: {e}"))?
+                .with_client_cert_verifier(verifier)
+                .with_cert_resolver(cert_resolver);
 
         let tls_acceptor = TlsAcceptor::from(Arc::new(server_config));
 
@@ -126,6 +150,20 @@ impl TlsListener {
     pub async fn bind_with_client_auth_allow_self_signed(
         addr: &str,
         cert_resolver: Arc<WildcardCertResolver>,
+    ) -> Result<Self, String> {
+        Self::bind_with_client_auth_allow_self_signed_for_plane(
+            addr,
+            cert_resolver,
+            TlsPlane::Internal,
+        )
+        .await
+    }
+
+    /// [`Self::bind_with_client_auth_allow_self_signed`] for a named plane.
+    pub async fn bind_with_client_auth_allow_self_signed_for_plane(
+        addr: &str,
+        cert_resolver: Arc<WildcardCertResolver>,
+        plane: TlsPlane,
     ) -> Result<Self, String> {
         // An accept-anything client verifier: client cert chain validation
         // is DELEGATED to the application (auth compares the RFC 8705
@@ -213,11 +251,12 @@ impl TlsListener {
             .await
             .map_err(|e| format!("failed to bind {addr}: {e}"))?;
 
-        let server_config = ServerConfig::builder_with_provider(Arc::new(sentin8_pq_provider()))
-            .with_protocol_versions(&sentin8_tls_versions())
-            .map_err(|e| format!("invalid protocol versions: {e}"))?
-            .with_client_cert_verifier(verifier)
-            .with_cert_resolver(cert_resolver);
+        let server_config =
+            ServerConfig::builder_with_provider(Arc::new(sentin8_pq_provider_for(plane)))
+                .with_protocol_versions(&sentin8_tls_versions_for(plane))
+                .map_err(|e| format!("invalid protocol versions: {e}"))?
+                .with_client_cert_verifier(verifier)
+                .with_cert_resolver(cert_resolver);
 
         let tls_acceptor = TlsAcceptor::from(Arc::new(server_config));
 

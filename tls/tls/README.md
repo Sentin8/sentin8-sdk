@@ -104,6 +104,19 @@ Components:
   transport mode no longer drives the JWT signing family either (auth
   DESIGN §9a.9a).
 
+  **Per-plane defaults: internal `exclusive`, edge `hybrid`.** With
+  `SENTIN8_TLS_PQ_MODE` unset, a listener resolves its plane default:
+  `sentin8_config::pq_mode_for(TlsPlane::Internal)` is `exclusive`
+  (X25519MLKEM768 only), `pq_mode_for(TlsPlane::Edge)` is `hybrid`
+  (X25519MLKEM768 with the classical fallback). The listener derives its
+  plane from the service identity (`tls_plane_for_service`: the
+  browser-reached services `sentin8:auth`, `bff`, `web`, `app`, `dash` are
+  `Edge`; every other identity is `Internal`). `sentin8_pq_provider_for` /
+  `sentin8_tls_versions_for` and the `TlsListener::bind*_for_plane`
+  variants select the provider for a plane; the proxy's edge acceptor calls
+  them with `TlsPlane::Edge`. An explicit `SENTIN8_TLS_PQ_MODE` overrides
+  both plane defaults (`classical` is the operator's emergency rollback).
+
   **Two installers, two postures.** `install_platform_provider()` is
   SERVER-shaped and mode-keyed: it matches the fleet it runs inside, and a
   service process always has the mode from its environment. It is the

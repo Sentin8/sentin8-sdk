@@ -66,6 +66,11 @@ impl Sentin8Tls {
             return Err("sentin8-tls: tls_mode is 'off' - use a plain TCP listener".to_string());
         }
 
+        // The transport plane follows the service identity (acme DESIGN
+        // §4.1d): a browser-reached service (`sentin8:auth`, `bff`, `web`,
+        // `app`, `dash`) defaults to `hybrid`, every other identity to
+        // `exclusive`.
+        let plane = sentin8_config::tls_plane_for_service(&self.config.service_identity);
         if let Some(ca_path) = &self.config.client_ca_pem_path {
             let ca_pem = std::fs::read(ca_path)
                 .map_err(|e| format!("read SENTIN8_TLS_CLIENT_CA_PEM ({ca_path}): {e}"))?;
@@ -75,22 +80,29 @@ impl Sentin8Tls {
             // verifies against the CA PEM.
             if self.config.client_auth_posture == crate::config::ClientAuthPosture::SelfSigned {
                 tracing::info!("sentin8-tls: optional mTLS client auth (self_signed posture - trust decided by the application)");
-                return crate::acceptor::TlsListener::bind_with_client_auth_allow_self_signed(
+                return crate::acceptor::TlsListener::bind_with_client_auth_allow_self_signed_for_plane(
                     addr,
                     self.cert_resolver.clone(),
+                    plane,
                 )
                 .await;
             }
             tracing::info!(ca_path, "sentin8-tls: optional mTLS client auth enabled");
-            return crate::acceptor::TlsListener::bind_with_client_auth(
+            return crate::acceptor::TlsListener::bind_with_client_auth_for_plane(
                 addr,
                 self.cert_resolver.clone(),
                 &ca_pem,
+                plane,
             )
             .await;
         }
 
-        crate::acceptor::TlsListener::bind(addr, self.cert_resolver.clone()).await
+        crate::acceptor::TlsListener::bind_for_plane(
+            addr,
+            self.cert_resolver.clone(),
+            plane,
+        )
+        .await
     }
 
     /// Create a **raw-TCP** listener with STARTTLS/implicit-TLS upgrade

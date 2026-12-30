@@ -10,9 +10,14 @@
 //!
 //! | Mode         | Key exchange              | TLS versions     | Use case                    |
 //! |-------------|---------------------------|------------------|-----------------------------|
-//! | `exclusive` | X25519MLKEM768 only       | TLS 1.3 only     | **Default** - full PQ, no fallback |
-//! | `hybrid`    | X25519MLKEM768 + classical| TLS 1.3 only     | PQ-preferred, classical fallback for old clients |
+//! | `exclusive` | X25519MLKEM768 only       | TLS 1.3 only     | **Internal-plane default** - full PQ, no fallback |
+//! | `hybrid`    | X25519MLKEM768 + classical| TLS 1.3 only     | **Edge-plane default** - PQ-preferred, classical fallback for old clients |
 //! | `classical` | X25519, P-256, P-384      | TLS 1.2 + 1.3    | **Emergency rollback** - no ML-KEM, max compatibility |
+//!
+//! The default is per PLANE (acme DESIGN §4.1d): the internal plane
+//! (service-to-service, infra) is `exclusive`, the edge plane (browser and
+//! unmanaged clients) is `hybrid` - the user policy `internal exclusive,
+//! external hybrid`. `SENTIN8_TLS_PQ_MODE` overrides both when set.
 //!
 //! Uses [Graviola](https://github.com/ctz/graviola) (pure Rust, no C compiler
 //! or cmake) as the crypto backend.
@@ -23,16 +28,27 @@ use rustls::crypto::CryptoProvider;
 use rustls::version::{TLS12, TLS13};
 use rustls_graviola::kx::X25519MLKEM768;
 
-/// Reads `SENTIN8_TLS_PQ_MODE` - delegated to `sentin8_config::pq_mode`
-/// (ONE resolution for the whole process - the crypto provider,
-/// the CA store, and the leaf cache all agree on the posture). Same
-/// semantics as before the unification: `classical`/`hybrid`/`exclusive`,
-/// anything else resolves to `exclusive`.
+/// The transport plane a caller serves (acme DESIGN §4.1d).
+///
+/// Re-exported from `sentin8-config` so every TLS surface resolves the same
+/// plane-worded default (`exclusive` internal, `hybrid` edge).
+pub use sentin8_config::TlsPlane;
+
+/// Reads `SENTIN8_TLS_PQ_MODE` for the INTERNAL plane - delegated to
+/// `sentin8_config::pq_mode` (unset/unknown ⇒ `exclusive`).
 fn pq_mode() -> String {
     sentin8_config::pq_mode()
 }
 
-/// Sentin8's CryptoProvider, keyed off `SENTIN8_TLS_PQ_MODE`.
+/// Reads the transport mode for a NAMED plane: the explicit
+/// `SENTIN8_TLS_PQ_MODE` when set, else the plane default (`exclusive`
+/// internal, `hybrid` edge).
+fn pq_mode_for(plane: TlsPlane) -> String {
+    sentin8_config::pq_mode_for(plane)
+}
+
+/// Sentin8's CryptoProvider for the INTERNAL plane, keyed off
+/// `SENTIN8_TLS_PQ_MODE` (default `exclusive`).
 ///
 /// - `exclusive`: only X25519MLKEM768 - no classical fallback.
 /// - `hybrid`: Graviola default (X25519MLKEM768 first, classical fallback).
@@ -46,6 +62,17 @@ fn pq_mode() -> String {
 /// is UNTRUSTED, never because the verifier cannot parse it), and the
 /// extension never offers PQ schemes that were not already offered.
 pub fn sentin8_pq_provider() -> CryptoProvider {
+    provider_for_mode(&pq_mode())
+}
+
+/// Sentin8's CryptoProvider for a NAMED plane: `exclusive` internal default,
+/// `hybrid` edge default (acme DESIGN §4.1d).
+pub fn sentin8_pq_provider_for(plane: TlsPlane) -> CryptoProvider {
+    provider_for_mode(&pq_mode_for(plane))
+}
+
+/// The provider assembly for one resolved mode word.
+fn provider_for_mode(mode: &str) -> CryptoProvider {
     let base = rustls_graviola::default_provider();
     let base = cipher_profile(base);
     // PQ verification graft pure-Rust ML-DSA/SLH-DSA chain
@@ -59,7 +86,7 @@ pub fn sentin8_pq_provider() -> CryptoProvider {
         ),
         ..base
     };
-    match pq_mode().as_str() {
+    match mode {
         "exclusive" => CryptoProvider {
             kx_groups: vec![X25519MLKEM768],
             ..base
@@ -131,7 +158,18 @@ fn cipher_profile(base: CryptoProvider) -> CryptoProvider {
 ///
 /// Pass this vec to `ServerConfig::builder_with_provider(...).with_protocol_versions(...)`.
 pub fn sentin8_tls_versions() -> Vec<&'static rustls::SupportedProtocolVersion> {
-    match pq_mode().as_str() {
+    versions_for_mode(&pq_mode())
+}
+
+/// [`sentin8_tls_versions`] for a NAMED plane (`exclusive` internal,
+/// `hybrid` edge - both TLS 1.3 only; a `classical` override admits 1.2).
+pub fn sentin8_tls_versions_for(plane: TlsPlane) -> Vec<&'static rustls::SupportedProtocolVersion> {
+    versions_for_mode(&pq_mode_for(plane))
+}
+
+/// Protocol versions for one resolved mode word.
+fn versions_for_mode(mode: &str) -> Vec<&'static rustls::SupportedProtocolVersion> {
+    match mode {
         "classical" => vec![&TLS12, &TLS13],
         _ => vec![&TLS13],
     }

@@ -177,6 +177,16 @@ fn load_cert_pair(workload: &str, ca_cert_path: &str) -> Option<WorkloadCertific
     if !cert_pem.contains("BEGIN CERTIFICATE") || !key_pem.contains("PRIVATE KEY") {
         return None; // corrupt pair - mint fresh
     }
+    // family hygiene (acme DESIGN 4.1d): a workload mTLS pair is an
+    // INTERNAL identity and must come from the PQ chain. A stale ECDSA pair
+    // from the edge/classical family is refused so the mint path re-issues.
+    if !cert_pem_is_pq_signed(&cert_pem) {
+        tracing::warn!(
+            workload,
+            "M2M: persisted certificate is not PQ-signed (internal identity) - re-minting"
+        );
+        return None;
+    }
     // expiry hygiene - never load a dead (or nearly-dead)
     // identity. The receiving TLS layer would reject the handshake on
     // expiry anyway; the load path refusing early is what triggers the
@@ -234,6 +244,50 @@ const CERT_RENEWAL_WINDOW_SECS: i64 = 7 * 24 * 3600;
 /// CN extractor): decode the FIRST base64 PEM body, then locate the
 /// UTCTime/GeneralizedTime in the validity sequence. Returns `None` when
 /// the walk cannot find a parsable validity end.
+/// Whether the leaf PEM's signature algorithm is ML-DSA-65 (the `pq`
+/// certificate family, acme DESIGN §4.1d).
+///
+/// Every workload mTLS pair is an INTERNAL identity, so it must be minted
+/// from the PQ chain. A persisted ECDSA pair from the edge/classical family
+/// is not a valid internal identity any more: the load path refuses it and
+/// the mint path re-issues a PQ pair.
+///
+/// Minimal, dependency-free DER sniff: the first certificate block's DER
+/// carries the ML-DSA-65 algorithm OID (`2.16.840.1.101.3.4.3.18`, DER
+/// `06 09 60 86 48 01 65 03 04 03 12`) as its signature algorithm. Same
+/// discipline `cert_pem_not_after` uses for the validity window.
+fn cert_pem_is_pq_signed(cert_pem: &str) -> bool {
+    use base64::Engine as _;
+    const ML_DSA_65_OID: &[u8] = &[
+        0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x03, 0x12,
+    ];
+    let mut b64 = String::new();
+    let mut inside = false;
+    for line in cert_pem.lines() {
+        if line.starts_with("-----BEGIN CERTIFICATE-----") {
+            if inside {
+                break; // first (leaf) block complete
+            }
+            inside = true;
+            continue;
+        }
+        if line.starts_with("-----END CERTIFICATE-----") && inside {
+            break;
+        }
+        if inside {
+            b64.push_str(line.trim());
+        }
+    }
+    if b64.is_empty() {
+        return false;
+    }
+    let Ok(der) = base64::engine::general_purpose::STANDARD.decode(b64.trim()) else {
+        return false;
+    };
+    der.windows(ML_DSA_65_OID.len())
+        .any(|w| w == ML_DSA_65_OID)
+}
+
 fn cert_pem_not_after(cert_pem: &str) -> Option<chrono::DateTime<chrono::Utc>> {
     use base64::Engine as _;
     // Collect the first PEM block's body.
@@ -580,6 +634,15 @@ pub fn load_persisted_pair_blocking(workload: &str, ca_cert_path: &str) -> Optio
     let key_path = std::path::Path::new(&dir).join(format!("{base}.key"));
     let cert_pem = std::fs::read_to_string(&cert_path).ok()?;
     let key_pem = std::fs::read_to_string(&key_path).ok()?;
+    // Family hygiene identical to the async load path (acme DESIGN 4.1d):
+    // an internal workload pair must be PQ-signed.
+    if !cert_pem_is_pq_signed(&cert_pem) {
+        tracing::warn!(
+            workload,
+            "M2M: persisted certificate is not PQ-signed (internal identity) - pair rejected"
+        );
+        return None;
+    }
     // Expiry hygiene identical to the async load path: an expired or
     // expiring pair must not ride as a verification identity.
     match cert_pem_not_after(&cert_pem) {

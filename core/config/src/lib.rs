@@ -236,15 +236,41 @@ pub fn tls_dir() -> String {
     format!("{}/tls", state_dir())
 }
 
-/// The active TLS post-quantum posture (group DESIGN - the CA and
-/// every leaf-bearing surface are namespaced by it).
+/// The transport plane a TLS listener serves (acme DESIGN §4.1d).
+///
+/// The key-exchange posture defaults per PLANE: the internal plane is
+/// `exclusive` (X25519MLKEM768 only - every peer is platform-controlled),
+/// the edge plane is `hybrid` (X25519MLKEM768 with a classical fallback -
+/// unmanaged browsers and public clients). The certificate signature family
+/// is selected by plane elsewhere (acme `family_for`); this type carries only
+/// the transport (KEX + TLS version) default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TlsPlane {
+    /// Service-to-service and infra traffic - platform-controlled peers.
+    Internal,
+    /// Browser and unmanaged-client traffic - needs the classical fallback.
+    Edge,
+}
+
+impl TlsPlane {
+    /// The transport default for this plane when `SENTIN8_TLS_PQ_MODE` is
+    /// unset: `exclusive` for the internal plane, `hybrid` for the edge.
+    pub fn default_mode(&self) -> &'static str {
+        match self {
+            Self::Internal => "exclusive",
+            Self::Edge => "hybrid",
+        }
+    }
+}
+
+/// The active TLS post-quantum transport posture for the INTERNAL plane
+/// (`SENTIN8_TLS_PQ_MODE`; unset/unknown ⇒ `exclusive`).
 ///
 /// Reads `SENTIN8_TLS_PQ_MODE` (the same knob `sentin8-tls`'s crypto
 /// provider reads). The value is one of `classical`, `hybrid`, or
-/// `exclusive`; anything else (including unset) resolves to `exclusive` -
-/// the same default the crypto provider pins. Every consumer derives its
-/// mode-scoped path FROM THIS fn so the whole process agrees on one
-/// posture.
+/// `exclusive`; anything else (including unset) resolves to the INTERNAL
+/// plane default (`exclusive`). Every consumer derives its mode-scoped path
+/// FROM THIS fn so the whole process agrees on one posture.
 ///
 /// # Examples
 ///
@@ -256,11 +282,19 @@ pub fn tls_dir() -> String {
 /// assert_eq!(sentin8_config::pq_mode(), "exclusive");
 /// ```
 pub fn pq_mode() -> String {
+    pq_mode_for(TlsPlane::Internal)
+}
+
+/// [`pq_mode`] for a named transport PLANE: the explicit
+/// `SENTIN8_TLS_PQ_MODE` when set and valid (operator override), else the
+/// plane's default (`exclusive` internal, `hybrid` edge).
+pub fn pq_mode_for(plane: TlsPlane) -> String {
     let m = std::env::var("SENTIN8_TLS_PQ_MODE").unwrap_or_default();
-    match m.as_str() {
-        "classical" | "hybrid" | "exclusive" => m,
-        _ => "exclusive".to_string(),
+    let t = m.trim();
+    if matches!(t, "classical" | "hybrid" | "exclusive") {
+        return t.to_string();
     }
+    plane.default_mode().to_string()
 }
 
 /// The acme data dir for the ACTIVE pq mode - `{base}/{pq_mode()}`
@@ -784,6 +818,50 @@ pub fn core_platform_service_for_label(label: &str) -> Option<String> {
         .iter()
         .find(|(leaf, _)| leaf.eq_ignore_ascii_case(l))
         .map(|(_, service)| (*service).to_string())
+}
+
+/// Services an unmanaged browser visits directly: the operator dashboard,
+/// the sign-in page, the BFF, the SPA host and the app-instance host
+/// (acme DESIGN §4.1d). These are the `edge` certificate family and the
+/// `edge` (hybrid) transport plane; every other service is an internal
+/// identity (`pq` family, `exclusive` transport).
+pub const BROWSER_REACHED_SERVICES: &[&str] = &[
+    "sentin8:auth",
+    "sentin8:bff",
+    "sentin8:web",
+    "sentin8:app",
+    "sentin8:dash",
+];
+
+/// Whether a service identity is browser-reached (acme DESIGN §4.1d).
+///
+/// Accepts the colon identity (`sentin8:auth`), the dash form
+/// (`sentin8-auth`) or the bare leaf (`auth`).
+pub fn is_browser_reached_service(service: &str) -> bool {
+    let t = service.trim();
+    if t.is_empty() {
+        return false;
+    }
+    let canonical = canonical_service_type(t);
+    let prefixed = if canonical.contains(':') {
+        canonical.clone()
+    } else {
+        format!("sentin8:{canonical}")
+    };
+    BROWSER_REACHED_SERVICES
+        .iter()
+        .any(|s| s.eq_ignore_ascii_case(&canonical) || s.eq_ignore_ascii_case(&prefixed))
+}
+
+/// The TLS transport plane for a service identity (acme DESIGN §4.1d):
+/// `Edge` for a browser-reached service (`hybrid` default), `Internal`
+/// for every other identity (`exclusive` default).
+pub fn tls_plane_for_service(service: &str) -> TlsPlane {
+    if is_browser_reached_service(service) {
+        TlsPlane::Edge
+    } else {
+        TlsPlane::Internal
+    }
 }
 
 impl Sentin8Config {
@@ -2375,6 +2453,23 @@ mod tests {
                 "{service} platform_domain disagrees with its leaf"
             );
         }
+    }
+
+    /// The per-plane transport defaults (acme DESIGN §4.1d): internal
+    /// `exclusive`, edge `hybrid`; an explicit env override wins for both.
+    #[test]
+    fn tls_plane_defaults_and_override() {
+        let _g = env_test_lock();
+        std::env::remove_var("SENTIN8_TLS_PQ_MODE");
+        assert_eq!(pq_mode_for(TlsPlane::Internal), "exclusive");
+        assert_eq!(pq_mode_for(TlsPlane::Edge), "hybrid");
+        // The legacy `pq_mode()` is the internal plane default.
+        assert_eq!(pq_mode(), "exclusive");
+
+        std::env::set_var("SENTIN8_TLS_PQ_MODE", "classical");
+        assert_eq!(pq_mode_for(TlsPlane::Internal), "classical");
+        assert_eq!(pq_mode_for(TlsPlane::Edge), "classical");
+        std::env::remove_var("SENTIN8_TLS_PQ_MODE");
     }
 }
 
