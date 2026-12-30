@@ -91,6 +91,19 @@ Components:
   | `hybrid`     | X25519MLKEM768 + classical | TLS 1.3      | PQ-preferred, legacy clients|
   | `classical`  | X25519, P-256, P-384       | TLS 1.2+1.3  | Emergency rollback          |
 
+  **The mode is transport-only.** `SENTIN8_TLS_PQ_MODE` selects the
+  key-exchange groups and TLS versions of a listener; it does NOT select
+  the certificate signature family. A leaf's family is a property of the
+  PLANE (sentin8-acme DESIGN §4.1d): internal leaves are always
+  ML-DSA-65-signed (PQ family), browser-reached names are ECDSA (edge
+  family), in every mode. A `classical` fleet therefore still serves
+  PQ-signed internal leaves over TLS 1.2/1.3 classical key exchange - the
+  leaf's signature family and the handshake's KEX family are independent,
+  and both installers carry the PQ verification graft (`pq_verify.rs`) in
+  every mode, so a PQ-signed chain verifies wherever it is trusted. The
+  transport mode no longer drives the JWT signing family either (auth
+  DESIGN §9a.9a).
+
   **Two installers, two postures.** `install_platform_provider()` is
   SERVER-shaped and mode-keyed: it matches the fleet it runs inside, and a
   service process always has the mode from its environment. It is the
@@ -255,6 +268,14 @@ flowchart TD
   name is signed by the platform CA, so the platform leaf ACME just minted
   stays eligible. The collapse is shared with ACME's order classification
   and the Sys owner answer, so the signer and the server cannot disagree.
+  **The signature family is the plane's, not the mode's** (acme DESIGN
+  §4.1d). An internal hostname's leaf is ML-DSA-65-signed (PQ family) in
+  every `SENTIN8_TLS_PQ_MODE`; a browser-reached name (the platform-plane
+  browser set, tenant `auth`/`bff`, app instances, and every `external`
+  name) is ECDSA (edge family). The resolver is family-blind on purpose -
+  it verifies whatever leaf ACME signed - and the family is chosen once by
+  ACME's `family_for`, so the signer and the server cannot disagree.
+
   **Nothing is deleted on an exposure flip:** the ineligible leaf stays on
   disk, so flipping back finds it immediately, and the on-demand path mints
   the other class into its own directory (`platform/` vs `{env}/`). An

@@ -295,7 +295,15 @@ No endpoint changes; the SDK ships no servers.
   dedupe/gap detection.
 - **Audit**: unchanged - the shell's audit push loop (§6.8 journal→Sys)
   is untouched.
-- **TLS**: `sentin8-tls` post-quantum posture unchanged.
+- **TLS**: `sentin8-tls` post-quantum posture unchanged in the transport:
+  `SENTIN8_TLS_PQ_MODE` selects the key-exchange groups and TLS versions
+  (`crypto.rs`). The certificate family is no longer selected by that
+  mode - internal leaves are always ML-DSA-65-signed (PQ family),
+  browser-reached names are ECDSA (edge family), selected once by ACME's
+  `family_for` (`sentin8-acme` DESIGN 4.1d). Both installers keep the PQ
+  verification graft in every mode, so a PQ-signed chain verifies wherever
+  it is trusted. The JWT signing family is its own selection
+  (`sentin8-auth` DESIGN 9a.9a).
 - **PostgreSQL certificate identity (group DESIGN.md §3.2)**:
   `core/config`'s `pg_pool` module is the fleet's ONE connection factory -
   every service pool AND the CLI/operator tooling route through it.
