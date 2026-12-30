@@ -12,7 +12,10 @@
 //! |-------------|---------------------------|------------------|-----------------------------|
 //! | `exclusive` | X25519MLKEM768 only       | TLS 1.3 only     | **Internal-plane default** - full PQ, no fallback |
 //! | `hybrid`    | X25519MLKEM768 + classical| TLS 1.3 only     | **Edge-plane default** - PQ-preferred, classical fallback for old clients |
-//! | `classical` | X25519, P-256, P-384      | TLS 1.2 + 1.3    | **Emergency rollback** - no ML-KEM, max compatibility |
+//!
+//! There is no `classical` transport mode: ML-KEM is always offered, so the
+//! edge's `hybrid` fallback is the only classical-compatible posture. A
+//! TLS 1.2-only client is not served (TLS 1.3 only in every mode).
 //!
 //! The default is per PLANE (acme DESIGN §4.1d): the internal plane
 //! (service-to-service, infra) is `exclusive`, the edge plane (browser and
@@ -25,7 +28,7 @@
 //! See `sentin8/design/sentin8-sentin8-tls-technical-design.md` for the full design.
 
 use rustls::crypto::CryptoProvider;
-use rustls::version::{TLS12, TLS13};
+use rustls::version::TLS13;
 use rustls_graviola::kx::X25519MLKEM768;
 
 /// The transport plane a caller serves (acme DESIGN §4.1d).
@@ -52,15 +55,14 @@ fn pq_mode_for(plane: TlsPlane) -> String {
 ///
 /// - `exclusive`: only X25519MLKEM768 - no classical fallback.
 /// - `hybrid`: Graviola default (X25519MLKEM768 first, classical fallback).
-/// - `classical`: classical groups only (no ML-KEM) - emergency rollback.
 ///
 /// every mode's provider carries the PQ VERIFICATION
 /// algorithms (ML-DSA-65 + SLH-DSA-SHA2-128s, [`crate::pq_verify`])
-/// grafted onto Graviola's classical set. `classical` includes them
-/// too - verification capability is not mode-dependent (an anchor or
-/// presented cert of the PQ family must fail closed only because it
-/// is UNTRUSTED, never because the verifier cannot parse it), and the
-/// extension never offers PQ schemes that were not already offered.
+/// grafted onto Graviola's classical set - verification capability is not
+/// mode-dependent (an anchor or presented cert of the PQ family must fail
+/// closed only because it is UNTRUSTED, never because the verifier cannot
+/// parse it), and the extension never offers PQ schemes that were not
+/// already offered.
 pub fn sentin8_pq_provider() -> CryptoProvider {
     provider_for_mode(&pq_mode())
 }
@@ -87,19 +89,7 @@ fn provider_for_mode(mode: &str) -> CryptoProvider {
         ..base
     };
     match mode {
-        "exclusive" => CryptoProvider {
-            kx_groups: vec![X25519MLKEM768],
-            ..base
-        },
         "hybrid" => base,
-        "classical" => CryptoProvider {
-            kx_groups: rustls_graviola::kx::ALL_KX_GROUPS
-                .iter()
-                .copied()
-                .filter(|g| g.name() != rustls::NamedGroup::X25519MLKEM768)
-                .collect(),
-            ..base
-        },
         _ => CryptoProvider {
             kx_groups: vec![X25519MLKEM768],
             ..base
@@ -151,28 +141,18 @@ fn cipher_profile(base: CryptoProvider) -> CryptoProvider {
     }
 }
 
-/// The TLS protocol versions to enable, keyed off `SENTIN8_TLS_PQ_MODE`.
-///
-/// - `exclusive` / `hybrid`: TLS 1.3 only (ML-KEM requires TLS 1.3).
-/// - `classical`: TLS 1.2 + 1.3 (max compatibility for emergency rollback).
+/// The TLS protocol versions to enable - TLS 1.3 only in every mode
+/// (`exclusive` and `hybrid` both require TLS 1.3 for ML-KEM).
 ///
 /// Pass this vec to `ServerConfig::builder_with_provider(...).with_protocol_versions(...)`.
 pub fn sentin8_tls_versions() -> Vec<&'static rustls::SupportedProtocolVersion> {
-    versions_for_mode(&pq_mode())
+    vec![&TLS13]
 }
 
-/// [`sentin8_tls_versions`] for a NAMED plane (`exclusive` internal,
-/// `hybrid` edge - both TLS 1.3 only; a `classical` override admits 1.2).
-pub fn sentin8_tls_versions_for(plane: TlsPlane) -> Vec<&'static rustls::SupportedProtocolVersion> {
-    versions_for_mode(&pq_mode_for(plane))
-}
-
-/// Protocol versions for one resolved mode word.
-fn versions_for_mode(mode: &str) -> Vec<&'static rustls::SupportedProtocolVersion> {
-    match mode {
-        "classical" => vec![&TLS12, &TLS13],
-        _ => vec![&TLS13],
-    }
+/// [`sentin8_tls_versions`] for a NAMED plane - TLS 1.3 only (both plane
+/// defaults `exclusive` and `hybrid` are TLS 1.3).
+pub fn sentin8_tls_versions_for(_plane: TlsPlane) -> Vec<&'static rustls::SupportedProtocolVersion> {
+    vec![&TLS13]
 }
 
 /// Assemble + install the platform's TLS CryptoProvider as the process
@@ -264,32 +244,36 @@ pub fn install_client_provider() {
 }
 
 #[cfg(test)]
-mod classical_tests {
+mod plane_tests {
     use super::*;
 
+    /// Every mode is TLS 1.3 only: `exclusive` and `hybrid` both require
+    /// ML-KEM, and there is no classical (TLS 1.2) transport posture any
+    /// more.
     #[test]
-    fn classical_mode_enables_tls12() {
+    fn every_mode_is_tls13_only() {
         let _g = crate::TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        // The retired `classical` word no longer admits TLS 1.2 - it falls
+        // back to the plane default.
         std::env::set_var("SENTIN8_TLS_PQ_MODE", "classical");
         let versions = sentin8_tls_versions();
         assert!(versions
             .iter()
-            .any(|v| v.version == rustls::ProtocolVersion::TLSv1_2));
+            .all(|v| v.version == rustls::ProtocolVersion::TLSv1_3));
+        assert!(versions
+            .iter()
+            .any(|v| v.version == rustls::ProtocolVersion::TLSv1_3));
         std::env::remove_var("SENTIN8_TLS_PQ_MODE");
     }
 
+    /// The FAPI cipher profile retains only the FAPI-permitted suites and,
+    /// for every mode, still offers X25519MLKEM768.
     #[test]
-    fn classical_fapi_provider_tls12_rsa_only() {
+    fn fapi_provider_keeps_pq_kx_and_restricts_suites() {
         let _g = crate::TEST_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        std::env::set_var("SENTIN8_TLS_PQ_MODE", "classical");
+        std::env::set_var("SENTIN8_TLS_PQ_MODE", "exclusive");
         std::env::set_var("SENTIN8_TLS_CIPHER_PROFILE", "fapi");
         let p = sentin8_pq_provider();
-        // Restore before ending: these tests run in parallel threads with
-        // the cert_cache tests, whose dir derivation reads
-        // SENTIN8_TLS_PQ_MODE - a leftover mode flips their cache path
-        // mid-assertion (the CI flake class).
-        // TLS1.2 = ECDHE_RSA ONLY (the suite's FAPI_TLS_1_2_CIPHERS; the
-        // ECDSA-GCM agreement = the DisallowInsecureCipher 8.5-1 failure).
         assert!(p
             .cipher_suites
             .iter()
@@ -298,7 +282,7 @@ mod classical_tests {
             .cipher_suites
             .iter()
             .any(|s| s.suite() == rustls::CipherSuite::TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256));
-        assert!(!p
+        assert!(p
             .kx_groups
             .iter()
             .any(|g| g.name() == rustls::NamedGroup::X25519MLKEM768));

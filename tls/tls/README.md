@@ -87,9 +87,13 @@ Components:
 
   | Mode         | Key exchange               | TLS versions | Use case                    |
   |--------------|----------------------------|--------------|-----------------------------|
-  | `exclusive`  | X25519MLKEM768 only        | TLS 1.3      | **Default** - full PQ       |
-  | `hybrid`     | X25519MLKEM768 + classical | TLS 1.3      | PQ-preferred, legacy clients|
-  | `classical`  | X25519, P-256, P-384       | TLS 1.2+1.3  | Emergency rollback          |
+  | `exclusive`  | X25519MLKEM768 only        | TLS 1.3      | **Internal-plane default** - full PQ |
+  | `hybrid`     | X25519MLKEM768 + classical | TLS 1.3      | **Edge-plane default** - classical fallback |
+
+  There is no `classical` transport mode: ML-KEM is always offered and
+  TLS is 1.3 only. `hybrid` is the only classical-compatible posture (it
+  keeps a classical key-exchange fallback for unmanaged browsers); a
+  TLS 1.2-only client is not served.
 
   **The mode is transport-only.** `SENTIN8_TLS_PQ_MODE` selects the
   key-exchange groups and TLS versions of a listener; it does NOT select
@@ -114,8 +118,9 @@ Components:
   `Edge`; every other identity is `Internal`). `sentin8_pq_provider_for` /
   `sentin8_tls_versions_for` and the `TlsListener::bind*_for_plane`
   variants select the provider for a plane; the proxy's edge acceptor calls
-  them with `TlsPlane::Edge`. An explicit `SENTIN8_TLS_PQ_MODE` overrides
-  both plane defaults (`classical` is the operator's emergency rollback).
+  them with `TlsPlane::Edge`. An explicit `SENTIN8_TLS_PQ_MODE` (`hybrid` or
+  `exclusive`) overrides both plane defaults; the retired `classical` word
+  falls back to the plane default.
 
   **Two installers, two postures.** `install_platform_provider()` is
   SERVER-shaped and mode-keyed: it matches the fleet it runs inside, and a

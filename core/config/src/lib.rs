@@ -267,17 +267,17 @@ impl TlsPlane {
 /// (`SENTIN8_TLS_PQ_MODE`; unset/unknown ⇒ `exclusive`).
 ///
 /// Reads `SENTIN8_TLS_PQ_MODE` (the same knob `sentin8-tls`'s crypto
-/// provider reads). The value is one of `classical`, `hybrid`, or
-/// `exclusive`; anything else (including unset) resolves to the INTERNAL
-/// plane default (`exclusive`). Every consumer derives its mode-scoped path
-/// FROM THIS fn so the whole process agrees on one posture.
+/// provider reads). The value is `hybrid` or `exclusive`; anything else
+/// (including unset - and the retired `classical` word) resolves to the
+/// INTERNAL plane default (`exclusive`). Every consumer derives its
+/// mode-scoped path FROM THIS fn so the whole process agrees on one posture.
 ///
 /// # Examples
 ///
 /// ```
-/// std::env::set_var("SENTIN8_TLS_PQ_MODE", "classical");
-/// assert_eq!(sentin8_config::pq_mode(), "classical");
-/// assert_eq!(sentin8_config::acme_data_dir_mode("/acme"), "/acme/classical");
+/// std::env::set_var("SENTIN8_TLS_PQ_MODE", "hybrid");
+/// assert_eq!(sentin8_config::pq_mode(), "hybrid");
+/// assert_eq!(sentin8_config::acme_data_dir_mode("/acme"), "/acme/hybrid");
 /// std::env::remove_var("SENTIN8_TLS_PQ_MODE");
 /// assert_eq!(sentin8_config::pq_mode(), "exclusive");
 /// ```
@@ -286,12 +286,15 @@ pub fn pq_mode() -> String {
 }
 
 /// [`pq_mode`] for a named transport PLANE: the explicit
-/// `SENTIN8_TLS_PQ_MODE` when set and valid (operator override), else the
+/// `SENTIN8_TLS_PQ_MODE` when set (`hybrid` or `exclusive`), else the
 /// plane's default (`exclusive` internal, `hybrid` edge).
+///
+/// There is no `classical` transport mode: ML-KEM is always offered, so
+/// the edge's `hybrid` fallback is the only classical-compatible posture.
 pub fn pq_mode_for(plane: TlsPlane) -> String {
     let m = std::env::var("SENTIN8_TLS_PQ_MODE").unwrap_or_default();
     let t = m.trim();
-    if matches!(t, "classical" | "hybrid" | "exclusive") {
+    if matches!(t, "hybrid" | "exclusive") {
         return t.to_string();
     }
     plane.default_mode().to_string()
@@ -2456,7 +2459,9 @@ mod tests {
     }
 
     /// The per-plane transport defaults (acme DESIGN §4.1d): internal
-    /// `exclusive`, edge `hybrid`; an explicit env override wins for both.
+    /// `exclusive`, edge `hybrid`; an explicit env override wins for both,
+    /// and the retired `classical` word falls back to the plane default
+    /// (there is no classical transport posture).
     #[test]
     fn tls_plane_defaults_and_override() {
         let _g = env_test_lock();
@@ -2466,9 +2471,15 @@ mod tests {
         // The legacy `pq_mode()` is the internal plane default.
         assert_eq!(pq_mode(), "exclusive");
 
+        std::env::set_var("SENTIN8_TLS_PQ_MODE", "hybrid");
+        assert_eq!(pq_mode_for(TlsPlane::Internal), "hybrid");
+        assert_eq!(pq_mode_for(TlsPlane::Edge), "hybrid");
+
+        // `classical` is no longer a mode: an unknown value resolves to the
+        // plane default, never to a classical-only provider.
         std::env::set_var("SENTIN8_TLS_PQ_MODE", "classical");
-        assert_eq!(pq_mode_for(TlsPlane::Internal), "classical");
-        assert_eq!(pq_mode_for(TlsPlane::Edge), "classical");
+        assert_eq!(pq_mode_for(TlsPlane::Internal), "exclusive");
+        assert_eq!(pq_mode_for(TlsPlane::Edge), "hybrid");
         std::env::remove_var("SENTIN8_TLS_PQ_MODE");
     }
 }
